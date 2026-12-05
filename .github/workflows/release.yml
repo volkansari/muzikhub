@@ -140,6 +140,8 @@ jobs:
         run: |
           PLATFORM=${{ startsWith(matrix.name, 'linux') && 'linux' || 'ios' }}
           $RUN flutter create --platforms=$PLATFORM --org com.muzikhub --project-name muzikhub .
+          # Şablonun ürettiği örnek test bu projeye ait değil
+          rm -f test/widget_test.dart
 
       - name: iOS izin açıklamaları
         if: matrix.name == 'ios'
