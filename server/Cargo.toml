@@ -22,7 +22,7 @@ rodio = { version = "0.20", features = ["symphonia-all"] }
 tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bluer = { version = "0.17", features = ["rfcomm"], optional = true }
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"], optional = true }
 futures-util = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
