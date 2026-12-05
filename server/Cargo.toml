@@ -1,0 +1,37 @@
+[package]
+name = "muzikhub-server"
+version = "0.1.0"
+edition = "2021"
+description = "MüzikHub sunucusu: MPD uyumlu, dosya tabanlı müzik sunucusu (WiFi/TCP + Bluetooth RFCOMM)"
+license = "GPL-3.0-or-later"
+
+[features]
+default = []
+# Linux'ta Bluetooth (BlueZ) desteği. Windows'ta Bluetooth her zaman derlenir.
+bluetooth = ["dep:bluer", "dep:futures-util"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+env_logger = "0.11"
+fastrand = "2"
+humantime = "2"
+lofty = "0.22"
+log = "0.4"
+rodio = { version = "0.20", features = ["symphonia-all"] }
+tokio = { version = "1", features = ["full"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["rfcomm"], optional = true }
+futures-util = { version = "0.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Devices_Bluetooth", "Win32_System_Com",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1

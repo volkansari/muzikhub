@@ -1,0 +1,6 @@
+# `cross` ile Linux 32/64 bit ve ARM derlemeleri için hedef bağımlılıkları (ALSA + D-Bus).
+[build]
+pre-build = [
+    "dpkg --add-architecture $CROSS_DEB_ARCH",
+    "apt-get update && apt-get install --assume-yes libasound2-dev:$CROSS_DEB_ARCH libdbus-1-dev:$CROSS_DEB_ARCH",
+]

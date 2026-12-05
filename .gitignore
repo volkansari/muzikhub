@@ -1,0 +1,8 @@
+# Derleme çıktıları
+server/target/
+app/build/
+dist/
+
+# Editör
+.vscode/
+.idea/

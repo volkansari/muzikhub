@@ -1,0 +1,225 @@
+name: Derle ve Yayınla
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Yayınlanacak sürüm etiketi (ör. v0.1.0). Boş bırakılırsa yalnızca derlenir."
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  FLUTTER_VERSION: "3.24.5"
+
+jobs:
+  # ---------------------------------------------------------------- Sunucu (Rust)
+  server:
+    name: Sunucu ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64,   os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: windows-x86,   os: windows-latest, target: i686-pc-windows-msvc }
+          - { name: windows-arm64, os: windows-latest, target: aarch64-pc-windows-msvc }
+          - { name: linux-x64,     os: ubuntu-22.04,   target: x86_64-unknown-linux-gnu,      features: bluetooth }
+          - { name: linux-x86,     os: ubuntu-22.04,   target: i686-unknown-linux-gnu,        features: bluetooth, cross: true }
+          - { name: linux-arm64,   os: ubuntu-22.04,   target: aarch64-unknown-linux-gnu,     features: bluetooth, cross: true }
+          - { name: linux-armv7,   os: ubuntu-22.04,   target: armv7-unknown-linux-gnueabihf, features: bluetooth, cross: true }
+          - { name: macos-x64,     os: macos-latest,   target: x86_64-apple-darwin }
+          - { name: macos-arm64,   os: macos-latest,   target: aarch64-apple-darwin }
+    defaults:
+      run:
+        shell: bash
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: ${{ matrix.target }}
+
+      - name: Linux bağımlılıkları
+        if: matrix.name == 'linux-x64'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+
+      - name: cross kur
+        if: matrix.cross
+        run: cargo install cross --git https://github.com/cross-rs/cross --locked
+
+      - name: Derle
+        run: |
+          FEATURES=""
+          if [ -n "${{ matrix.features }}" ]; then FEATURES="--features ${{ matrix.features }}"; fi
+          if [ "${{ matrix.cross }}" = "true" ]; then CARGO=cross; else CARGO=cargo; fi
+          $CARGO build --release --target ${{ matrix.target }} $FEATURES
+
+      - name: Test
+        if: matrix.name == 'linux-x64' || matrix.name == 'windows-x64' || matrix.name == 'macos-arm64'
+        run: cargo test --release --target ${{ matrix.target }} ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+
+      - name: Paketle
+        run: |
+          NAME=muzikhub-server-${{ matrix.name }}
+          mkdir -p ../dist/$NAME
+          BIN=target/${{ matrix.target }}/release/muzikhub-server
+          if [ -f "$BIN.exe" ]; then cp "$BIN.exe" ../dist/$NAME/; else cp "$BIN" ../dist/$NAME/; fi
+          cp ../README.md ../dist/$NAME/
+          cd ../dist
+          if [[ "${{ matrix.os }}" == windows-* ]]; then
+            7z a -tzip $NAME.zip $NAME > /dev/null
+          else
+            tar czf $NAME.tar.gz $NAME
+          fi
+          rm -rf $NAME
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.name }}
+          path: dist/*
+
+  # ---------------------------------------------------------------- Uygulama: Android
+  android:
+    name: Uygulama Android
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Sürüm numarası
+        id: ver
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "args=--build-name=${TAG#v} --build-number=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: flutter pub get
+      - run: flutter test
+
+      - name: "APK derle (ABI başına - 32 bit armeabi-v7a, 64 bit arm64-v8a ve x86_64)"
+        run: flutter build apk --release --split-per-abi ${{ steps.ver.outputs.args }}
+
+      - name: Evrensel APK derle
+        run: flutter build apk --release ${{ steps.ver.outputs.args }}
+
+      - name: Paketle
+        run: |
+          mkdir -p ../dist
+          cd build/app/outputs/flutter-apk
+          cp app-armeabi-v7a-release.apk ../../../../../dist/muzikhub-android-arm32.apk
+          cp app-arm64-v8a-release.apk   ../../../../../dist/muzikhub-android-arm64.apk
+          cp app-x86_64-release.apk      ../../../../../dist/muzikhub-android-x86_64.apk
+          cp app-release.apk             ../../../../../dist/muzikhub-android-universal.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-android
+          path: dist/*
+
+  # ---------------------------------------------------------------- Uygulama: Windows
+  windows-app:
+    name: Uygulama Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Sürüm numarası
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "args=--build-name=${TAG#v} --build-number=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: flutter pub get
+      - run: flutter build windows --release ${{ steps.ver.outputs.args }}
+
+      - name: Paketle
+        run: |
+          mkdir -p ../dist/muzikhub-windows-x64
+          cp -r build/windows/x64/runner/Release/* ../dist/muzikhub-windows-x64/
+          cd ../dist
+          7z a -tzip muzikhub-windows-x64.zip muzikhub-windows-x64 > /dev/null
+          rm -rf muzikhub-windows-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows-x64
+          path: dist/*
+
+  # ---------------------------------------------------------------- GitHub Release
+  release:
+    name: GitHub Release
+    needs: [server, android, windows-app]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256 özetleri
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: MüzikHub ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: dist/*
+          body: |
+            ## İndirmeler
+
+            **Sunucu (muzikhub-server)**
+            | Platform | 64 bit | 32 bit |
+            |---|---|---|
+            | Windows | `windows-x64.zip`, `windows-arm64.zip` | `windows-x86.zip` |
+            | Linux (Bluetooth dahil) | `linux-x64.tar.gz`, `linux-arm64.tar.gz` | `linux-x86.tar.gz`, `linux-armv7.tar.gz` (Raspberry Pi) |
+            | macOS | `macos-x64.tar.gz`, `macos-arm64.tar.gz` | — |
+
+            Linux sürümleri için `libasound2` ve `libdbus-1-3` gerekir.
+
+            **Uygulama**
+            | Platform | 64 bit | 32 bit |
+            |---|---|---|
+            | Android | `android-arm64.apk`, `android-x86_64.apk` | `android-arm32.apk` |
+            | Windows | `windows-x64.zip` | — (Flutter 32 bit Windows desteklemiyor) |
+
+            Hangi APK'yı seçeceğinizi bilmiyorsanız `muzikhub-android-universal.apk` dosyasını indirin.
