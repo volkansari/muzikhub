@@ -76,7 +76,7 @@ jobs:
           mkdir -p ../dist/$NAME
           BIN=target/${{ matrix.target }}/release/muzikhub-server
           if [ -f "$BIN.exe" ]; then cp "$BIN.exe" ../dist/$NAME/; else cp "$BIN" ../dist/$NAME/; fi
-          cp ../README.md ../dist/$NAME/
+          cp ../README.md ../LICENSE ../dist/$NAME/
           cd ../dist
           if [[ "${{ matrix.os }}" == windows-* ]]; then
             7z a -tzip $NAME.zip $NAME > /dev/null
