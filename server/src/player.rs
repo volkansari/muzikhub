@@ -65,26 +65,32 @@ pub fn open_output(device: &str) -> anyhow::Result<AudioOutput> {
         .name("audio-output".into())
         .spawn(move || {
             let host = rodio::cpal::default_host();
+            // Hiç cihaz yokken cpal'in varsayılan cihaz yolu Windows'ta süreci çökertebiliyor
+            // (STATUS_ACCESS_VIOLATION); bu yüzden yalnızca listelenen cihazlar açılır.
+            let devices: Vec<_> = host
+                .output_devices()
+                .map(|it| it.collect())
+                .unwrap_or_default();
+            if devices.is_empty() {
+                let _ = tx.send(Err("Ses çıkış cihazı bulunamadı".to_string()));
+                return;
+            }
+            let named =
+                |d: &rodio::cpal::Device, n: &str| d.name().map(|x| x == n).unwrap_or(false);
             let mut chosen = None;
             if !wanted.is_empty() {
-                chosen = host
-                    .output_devices()
-                    .ok()
-                    .and_then(|mut it| it.find(|d| d.name().map(|n| n == wanted).unwrap_or(false)));
+                chosen = devices.iter().find(|d| named(d, &wanted));
                 if chosen.is_none() {
                     log::warn!("Ses cihazı bulunamadı: \"{wanted}\"; varsayılan kullanılıyor");
                 }
             }
-            let chosen = chosen.or_else(|| host.default_output_device());
-            let name = chosen
-                .as_ref()
-                .and_then(|d| d.name().ok())
-                .unwrap_or_else(|| "Varsayılan ses çıkışı".into());
-            let res = match &chosen {
-                Some(d) => OutputStream::try_from_device(d),
-                None => OutputStream::try_default(),
-            };
-            match res {
+            if chosen.is_none() {
+                let default_name = host.default_output_device().and_then(|d| d.name().ok());
+                chosen = default_name.and_then(|n| devices.iter().find(|d| named(d, &n)));
+            }
+            let device = chosen.unwrap_or(&devices[0]);
+            let name = device.name().unwrap_or_else(|_| "Ses çıkışı".into());
+            match OutputStream::try_from_device(device) {
                 Ok((stream, handle)) => {
                     let _ = tx.send(Ok((handle, name)));
                     // Sunucu durdurulana kadar akışı açık tut.
@@ -567,6 +573,11 @@ mod tests {
     #[test]
     fn c_open_missing_device() {
         let r = super::open_output("böyle bir cihaz yok");
-        eprintln!("sonuç: {:?}", r.as_ref().map(|o| o.name.clone()).map_err(|e| e.to_string()));
+        eprintln!(
+            "sonuç: {:?}",
+            r.as_ref()
+                .map(|o| o.name.clone())
+                .map_err(|e| e.to_string())
+        );
     }
 }
