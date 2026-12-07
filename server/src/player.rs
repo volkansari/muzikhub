@@ -1,9 +1,10 @@
 //! Çalma kuyruğu ve ses çıkışı (rodio).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::BufReader;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
@@ -34,80 +35,137 @@ impl PlayState {
     }
 }
 
+// ------------------------------------------------------------ ses iş parçacığı
+//
+// Tüm cpal çağrıları (cihaz listeleme, akış açma/kapama) program boyunca yaşayan
+// tek bir iş parçacığında yapılır. cpal Windows'ta COM nesnelerini ilk kullanan
+// iş parçacığında oluşturur; o iş parçacığı kapanırsa nesneler geçersiz kalır ve
+// başka bir iş parçacığından kullanımları süreci çökertir (STATUS_ACCESS_VIOLATION).
+// Ayrıca `OutputStream` `Send` değildir; burada tutulur.
+
+type OpenReply = Result<(u64, OutputStreamHandle, String), String>;
+
+enum AudioRequest {
+    List(mpsc::Sender<Vec<String>>),
+    Open(String, mpsc::Sender<OpenReply>),
+    Close(u64),
+}
+
+fn audio_thread() -> Option<&'static Mutex<mpsc::Sender<AudioRequest>>> {
+    static TX: OnceLock<Option<Mutex<mpsc::Sender<AudioRequest>>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || audio_loop(rx))
+            .map_err(|e| log::error!("Ses iş parçacığı başlatılamadı: {e}"))
+            .ok()?;
+        Some(Mutex::new(tx))
+    })
+    .as_ref()
+}
+
+fn audio_request(req: AudioRequest) -> bool {
+    match audio_thread() {
+        Some(tx) => tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(req)
+            .is_ok(),
+        None => false,
+    }
+}
+
+fn audio_loop(rx: mpsc::Receiver<AudioRequest>) {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let mut streams: HashMap<u64, OutputStream> = HashMap::new();
+    let mut next_id = 1u64;
+    let named = |d: &rodio::cpal::Device, n: &str| d.name().map(|x| x == n).unwrap_or(false);
+
+    while let Ok(req) = rx.recv() {
+        match req {
+            AudioRequest::List(reply) => {
+                let mut names: Vec<String> = host
+                    .output_devices()
+                    .map(|it| it.filter_map(|d| d.name().ok()).collect())
+                    .unwrap_or_default();
+                names.dedup();
+                let _ = reply.send(names);
+            }
+            AudioRequest::Close(id) => {
+                streams.remove(&id);
+            }
+            AudioRequest::Open(wanted, reply) => {
+                // Yalnızca listelenen cihazlar açılır: cihaz yokken varsayılan cihaz yoluna girilmez.
+                let devices: Vec<_> = host
+                    .output_devices()
+                    .map(|it| it.collect())
+                    .unwrap_or_default();
+                if devices.is_empty() {
+                    let _ = reply.send(Err("Ses çıkış cihazı bulunamadı".into()));
+                    continue;
+                }
+                let mut chosen = None;
+                if !wanted.is_empty() {
+                    chosen = devices.iter().find(|d| named(d, &wanted));
+                    if chosen.is_none() {
+                        log::warn!("Ses cihazı bulunamadı: \"{wanted}\"; varsayılan kullanılıyor");
+                    }
+                }
+                if chosen.is_none() {
+                    let default_name = host.default_output_device().and_then(|d| d.name().ok());
+                    chosen = default_name.and_then(|n| devices.iter().find(|d| named(d, &n)));
+                }
+                let device = chosen.unwrap_or(&devices[0]);
+                let name = device.name().unwrap_or_else(|_| "Ses çıkışı".into());
+                match OutputStream::try_from_device(device) {
+                    Ok((stream, handle)) => {
+                        let id = next_id;
+                        next_id += 1;
+                        streams.insert(id, stream);
+                        let _ = reply.send(Ok((id, handle, name)));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Açık bir ses çıkışı. Bırakıldığında cihaz kapatılır.
 pub struct AudioOutput {
     pub handle: OutputStreamHandle,
     /// Kullanılan cihazın adı.
     pub name: String,
-    _stop: std::sync::mpsc::Sender<()>,
+    id: u64,
+}
+
+impl Drop for AudioOutput {
+    fn drop(&mut self) {
+        audio_request(AudioRequest::Close(self.id));
+    }
 }
 
 /// Sistemdeki ses çıkış cihazlarının adları.
 pub fn output_devices() -> Vec<String> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    let host = rodio::cpal::default_host();
-    let mut names: Vec<String> = host
-        .output_devices()
-        .map(|it| it.filter_map(|d| d.name().ok()).collect())
-        .unwrap_or_default();
-    names.dedup();
-    names
+    let (tx, rx) = mpsc::channel();
+    if !audio_request(AudioRequest::List(tx)) {
+        return Vec::new();
+    }
+    rx.recv().unwrap_or_default()
 }
 
-/// Ses cihazını ayrı bir iş parçacığında açar (`OutputStream` `Send` değildir).
-/// `device` boşsa ya da bulunamazsa sistemin varsayılan cihazı kullanılır.
+/// Ses cihazını açar. `device` boşsa ya da bulunamazsa sistemin varsayılan cihazı kullanılır.
 pub fn open_output(device: &str) -> anyhow::Result<AudioOutput> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let wanted = device.trim().to_string();
-    std::thread::Builder::new()
-        .name("audio-output".into())
-        .spawn(move || {
-            let host = rodio::cpal::default_host();
-            // Hiç cihaz yokken cpal'in varsayılan cihaz yolu Windows'ta süreci çökertebiliyor
-            // (STATUS_ACCESS_VIOLATION); bu yüzden yalnızca listelenen cihazlar açılır.
-            let devices: Vec<_> = host
-                .output_devices()
-                .map(|it| it.collect())
-                .unwrap_or_default();
-            if devices.is_empty() {
-                let _ = tx.send(Err("Ses çıkış cihazı bulunamadı".to_string()));
-                return;
-            }
-            let named =
-                |d: &rodio::cpal::Device, n: &str| d.name().map(|x| x == n).unwrap_or(false);
-            let mut chosen = None;
-            if !wanted.is_empty() {
-                chosen = devices.iter().find(|d| named(d, &wanted));
-                if chosen.is_none() {
-                    log::warn!("Ses cihazı bulunamadı: \"{wanted}\"; varsayılan kullanılıyor");
-                }
-            }
-            if chosen.is_none() {
-                let default_name = host.default_output_device().and_then(|d| d.name().ok());
-                chosen = default_name.and_then(|n| devices.iter().find(|d| named(d, &n)));
-            }
-            let device = chosen.unwrap_or(&devices[0]);
-            let name = device.name().unwrap_or_else(|_| "Ses çıkışı".into());
-            match OutputStream::try_from_device(device) {
-                Ok((stream, handle)) => {
-                    let _ = tx.send(Ok((handle, name)));
-                    // Sunucu durdurulana kadar akışı açık tut.
-                    let _ = stop_rx.recv();
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
-                }
-            }
-        })?;
-    let (handle, name) = rx.recv()?.map_err(anyhow::Error::msg)?;
-    Ok(AudioOutput {
-        handle,
-        name,
-        _stop: stop_tx,
-    })
+    let (tx, rx) = mpsc::channel();
+    if !audio_request(AudioRequest::Open(device.trim().to_string(), tx)) {
+        anyhow::bail!("Ses iş parçacığı çalışmıyor");
+    }
+    let (id, handle, name) = rx.recv()?.map_err(anyhow::Error::msg)?;
+    Ok(AudioOutput { handle, name, id })
 }
 
 /// Başlangıç çalma ayarları.
