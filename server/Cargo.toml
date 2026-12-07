@@ -1,6 +1,6 @@
 [package]
 name = "muzikhub-server"
-version = "0.3.1"
+version = "0.3.2"
 authors = ["Volkan SARI"]
 edition = "2021"
 description = "MüzikHub sunucusu: MPD uyumlu, dosya tabanlı müzik sunucusu (WiFi/TCP + Bluetooth RFCOMM)"
