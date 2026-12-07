@@ -1130,6 +1130,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(RichText::new(APP_NAME).size(22.0).strong());
                 ui.label(format!("Sürüm {}", env!("CARGO_PKG_VERSION")));
+                ui.label(RichText::new("Developed by Volkan SARI with AI assistance").italics());
             });
         });
         ui.add_space(8.0);
@@ -1163,8 +1164,14 @@ impl App {
                     "Bu derlemede yok"
                 });
                 ui.end_row();
+                ui.label("Geliştirici:");
+                ui.label("Volkan SARI (yapay zekâ desteğiyle)");
+                ui.end_row();
                 ui.label("Lisans:");
-                ui.label("GPL-3.0-or-later");
+                ui.vertical(|ui| {
+                    ui.label("GNU General Public License v3.0 veya sonrası (GPL-3.0-or-later)");
+                    ui.weak("Özgür yazılımdır: kaynak koduyla birlikte paylaşılabilir ve değiştirilebilir; değiştirilmiş sürümler de aynı lisansla dağıtılmalıdır. Hiçbir garanti verilmez.");
+                });
                 ui.end_row();
                 ui.label("Kaynak kod:");
                 const REPO: &str = "https://github.com/volkansari/muzikhub";

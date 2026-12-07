@@ -149,4 +149,7 @@ Yollar müzik klasörünün dışına çıkamaz (`..`, mutlak yollar reddedilir)
 
 ## Lisans
 
-Orijinal MALP GPL-3.0 lisanslıdır; MüzikHub da GPL-3.0-or-later olarak lisanslanmıştır.
+Orijinal MALP GPL-3.0 lisanslıdır; MüzikHub da **GNU General Public License v3.0 veya sonrası
+(GPL-3.0-or-later)** ile lisanslanmıştır.
+
+Developed by Volkan SARI with AI assistance.
