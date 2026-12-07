@@ -68,7 +68,7 @@ jobs:
 
       - name: Test
         if: matrix.name == 'linux-x64' || matrix.name == 'windows-x64' || matrix.name == 'macos-arm64'
-        run: $RUN cargo test --release --target ${{ matrix.target }} ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+        run: $RUN cargo test --release --target ${{ matrix.target }} ${{ matrix.features && format('--features {0}', matrix.features) || '' }} -- --test-threads=1 --nocapture
 
       - name: Paketle
         run: |
