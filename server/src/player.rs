@@ -542,3 +542,31 @@ impl Core {
         self.queue.iter().map(|q| q.uri.clone()).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // Ses cihazı olmayan makinelerde (ör. CI) de çökmeden çalışmalı.
+
+    #[test]
+    fn a_list_devices() {
+        eprintln!("cihazlar: {:?}", super::output_devices());
+    }
+
+    #[test]
+    fn b_open_and_close_output() {
+        match super::open_output("") {
+            Ok(o) => {
+                eprintln!("açıldı: {}", o.name);
+                drop(o);
+                eprintln!("kapandı");
+            }
+            Err(e) => eprintln!("açılamadı: {e}"),
+        }
+    }
+
+    #[test]
+    fn c_open_missing_device() {
+        let r = super::open_output("böyle bir cihaz yok");
+        eprintln!("sonuç: {:?}", r.as_ref().map(|o| o.name.clone()).map_err(|e| e.to_string()));
+    }
+}
