@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MüzikHub — Telefonunuzdan bilgisayarınızdaki müziği yönetin</title>
+<meta name="description" content="MüzikHub: bilgisayarın hoparlöründen çalan, telefondan WiFi ya da Bluetooth ile yönetilen dosya tabanlı müzik sunucusu. Windows, Linux, macOS, Android ve iOS.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237c4dff'/%3E%3Cpath d='M26 16l22-5v29a7 6 0 1 1-4-5.5V19l-14 3v22a7 6 0 1 1-4-5.5z' fill='white'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1c1b22; --muted: #5d5b6a; --card: #f6f5fa; --line: #e4e1ee;
+    --accent: #7c4dff; --accent-fg: #ffffff; --accent-soft: #efe9ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121117; --fg: #ecebf2; --muted: #a3a1b2; --card: #1c1a24; --line: #2c2938;
+            --accent: #9e7bff; --accent-fg: #120c24; --accent-soft: #241d3d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  a { color: var(--accent); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  header { padding: 18px 0; border-bottom: 1px solid var(--line); }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px;
+           color: var(--fg); text-decoration: none; }
+  .logo { width: 34px; height: 34px; }
+  nav a { margin-left: 18px; color: var(--muted); text-decoration: none; }
+  nav a:hover { color: var(--fg); }
+  .hero { padding: 72px 0 56px; text-align: center; }
+  .hero h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.15; margin: 0 0 16px; letter-spacing: -0.02em; }
+  .hero p { font-size: 19px; color: var(--muted); max-width: 680px; margin: 0 auto 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 10px;
+         font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--fg);
+         background: var(--card); }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  .btn:hover { filter: brightness(1.06); }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .hint { margin-top: 14px; font-size: 14px; color: var(--muted); }
+  section { padding: 48px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); margin: 0 0 28px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .icon { font-size: 26px; margin-bottom: 8px; }
+  .steps { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+  .steps li { counter-increment: s; position: relative; padding: 14px 16px 14px 58px;
+              background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .steps li::before { content: counter(s); position: absolute; left: 16px; top: 13px; width: 28px; height: 28px;
+              border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-weight: 700;
+              display: grid; place-items: center; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td a { white-space: nowrap; }
+  .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 18px; }
+  .note { font-size: 14px; color: var(--muted); }
+  code { background: var(--accent-soft); padding: 2px 6px; border-radius: 6px; font-size: 0.92em; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  footer { padding: 32px 0 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+  .highlight { outline: 2px solid var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <a class="brand" href="#">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#7c4dff"/><path d="M26 16l22-5v29a7 6 0 1 1-4-5.5V19l-14 3v22a7 6 0 1 1-4-5.5z" fill="#fff"/></svg>
+      MüzikHub
+    </a>
+    <nav>
+      <a href="#ozellikler">Özellikler</a>
+      <a href="#indir">İndir</a>
+      <a href="#kurulum">Kurulum</a>
+      <a href="https://github.com/volkansari/muzikhub">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <h1>Bilgisayarınızdaki müziği<br>telefonunuzdan yönetin</h1>
+    <p>MüzikHub, müzik klasörünüzü olduğu gibi listeleyen ve bilgisayarın hoparlöründen çalan bir sunucu ile
+       telefonunuzu kumandaya çeviren bir uygulamadan oluşur. WiFi ya da Bluetooth ile bağlanır.</p>
+    <div class="actions">
+      <a class="btn primary" id="main-download" href="#indir">⬇ İndir</a>
+      <a class="btn" href="https://github.com/volkansari/muzikhub">Kaynak kod</a>
+    </div>
+    <div class="hint" id="version-hint">Ücretsiz ve açık kaynak · GPL-3.0</div>
+  </div>
+
+  <section id="ozellikler">
+    <div class="wrap">
+      <h2>Özellikler</h2>
+      <p class="lead">Veritabanı yok, tarama beklemek yok: klasörleriniz neyse uygulamada da o.</p>
+      <div class="grid">
+        <div class="card"><div class="icon">📁</div><h3>Klasör tabanlı</h3>
+          <p>Albüm/sanatçı veritabanı yerine müzik klasörü doğrudan klasör ve dosya olarak listelenir.</p></div>
+        <div class="card"><div class="icon">📶</div><h3>WiFi ve Bluetooth</h3>
+          <p>Aynı ağdaysanız WiFi ile, değilseniz eşleştirilmiş Bluetooth (Android) ile bağlanın.</p></div>
+        <div class="card"><div class="icon">🎶</div><h3>Kuyruk ve listeler</h3>
+          <p>Çalma kuyruğu, karışık/tekrar modları, kayıtlı çalma listeleri: oluşturma, sıralama, yeniden adlandırma.</p></div>
+        <div class="card"><div class="icon">📤</div><h3>Telefondan dosya kopyalama</h3>
+          <p>Telefondaki şarkıları doğrudan sunucudaki klasöre gönderin, yeni klasörler oluşturun.</p></div>
+        <div class="card"><div class="icon">🖥</div><h3>Masaüstü yönetim arayüzü</h3>
+          <p>Sunucuyu başlatın, bağlantı adreslerini görün, çalanı denetleyin, bağlı cihazları yönetin, günlükleri izleyin.</p></div>
+        <div class="card"><div class="icon">⚙</div><h3>Ayrıntılı ayarlar</h3>
+          <p>Parola, port, ses cihazı, en yüksek ses, bağlantı sınırı, yükleme izinleri, salt okunur mod ve daha fazlası.</p></div>
+        <div class="card"><div class="icon">🔌</div><h3>MPD uyumlu</h3>
+          <p>Protokol MPD'nin bir alt kümesidir; uygulama gerçek bir MPD sunucusuyla da çalışır.</p></div>
+        <div class="card"><div class="icon">🍓</div><h3>Her yerde çalışır</h3>
+          <p>Windows, Linux ve macOS; 32 ve 64 bit; Raspberry Pi dahil. Arayüzsüz (<code>--headless</code>) de çalışır.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="indir">
+    <div class="wrap">
+      <h2>İndir</h2>
+      <p class="lead">Bağlantılar her zaman en son sürümü indirir.
+        <a href="https://github.com/volkansari/muzikhub/releases">Tüm sürümler ve değişiklikler</a></p>
+
+      <h3>Sunucu <span class="note">— müziği çalan bilgisayar</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Platform</th><th>64 bit</th><th>32 bit</th></tr></thead>
+          <tbody>
+            <tr data-os="windows"><td>Windows</td>
+              <td><a data-key="server-windows" href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x64.zip">x64</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-arm64.zip">ARM64</a></td>
+              <td><a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x86.zip">x86</a></td></tr>
+            <tr data-os="linux"><td>Linux</td>
+              <td><a data-key="server-linux" href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x64.tar.gz">x64</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-arm64.tar.gz">ARM64</a></td>
+              <td><a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x86.tar.gz">x86</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-armv7.tar.gz">ARMv7 (Raspberry Pi)</a></td></tr>
+            <tr data-os="macos"><td>macOS</td>
+              <td><a data-key="server-macos" href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-arm64.tar.gz">Apple Silicon</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-x64.tar.gz">Intel</a></td>
+              <td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Linux için <code>libasound2</code> ve <code>libdbus-1-3</code>, arayüz için ayrıca X11/Wayland ve OpenGL gerekir.</p>
+
+      <h3>Uygulama <span class="note">— kumanda</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Platform</th><th>İndir</th><th>Not</th></tr></thead>
+          <tbody>
+            <tr data-os="android"><td>Android</td>
+              <td><a data-key="app-android" href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-universal.apk">Tüm cihazlar (universal)</a></td>
+              <td>Emin değilseniz bunu seçin</td></tr>
+            <tr><td>Android</td>
+              <td><a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-arm64.apk">ARM64</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-arm32.apk">ARM 32 bit</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-x86_64.apk">x86_64</a></td>
+              <td>Daha küçük, cihaza özel</td></tr>
+            <tr data-os="ios"><td>iOS</td>
+              <td><a data-key="app-ios" href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-ios-unsigned.ipa">IPA (imzasız)</a></td>
+              <td>AltStore / Sideloadly ile yüklenir</td></tr>
+            <tr><td>Windows</td>
+              <td><a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-windows-x64.zip">x64</a></td><td></td></tr>
+            <tr><td>Linux</td>
+              <td><a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-linux-x64.tar.gz">x64</a> · <a href="https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-linux-arm64.tar.gz">ARM64</a></td>
+              <td>GTK 3 gerekir</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Bluetooth bağlantısı yalnızca Android uygulamasında vardır; diğer platformlar WiFi ile bağlanır.
+        Dosyaları doğrulamak için <a href="https://github.com/volkansari/muzikhub/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+    </div>
+  </section>
+
+  <section id="kurulum">
+    <div class="wrap">
+      <h2>Kurulum</h2>
+      <p class="lead">Birkaç dakikada çalışır.</p>
+      <ol class="steps">
+        <li><strong>Sunucuyu indirip açın.</strong> Müziğin çalacağı bilgisayarda arşivi açıp <code>muzikhub-server</code> programını çift tıklayın. Yönetim arayüzü açılır.</li>
+        <li><strong>Müzik klasörünü seçin.</strong> <em>Ayarlar » Genel</em> bölümünden müzik klasörünü seçin, isterseniz <em>Ağ</em> sekmesinden parola belirleyin ve <em>Kaydet ve uygula</em>'ya basın.</li>
+        <li><strong>Uygulamayı kurun.</strong> Telefonunuza MüzikHub uygulamasını yükleyin.</li>
+        <li><strong>Bağlanın.</strong> Uygulamada <em>Sunucu ekle » WiFi</em> deyip arayüzün <em>Durum</em> sayfasında gösterilen adresi girin. Bluetooth için önce cihazları eşleştirip <em>Sunucu ekle » Bluetooth</em>'u seçin.</li>
+      </ol>
+      <h3 style="margin-top:32px">Arayüzsüz çalıştırma (sunucu, Raspberry Pi)</h3>
+<pre><code>muzikhub-server --headless --music-dir /srv/muzik --password gizli
+muzikhub-server --headless --config ~/.config/MuzikHub/config.toml
+muzikhub-server --help</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>Developed by Volkan SARI with AI assistance</div>
+    <div>Lisans: <a href="https://github.com/volkansari/muzikhub/blob/main/LICENSE">GNU General Public License v3.0 veya sonrası</a> · <a href="https://github.com/volkansari/muzikhub">GitHub</a></div>
+  </div>
+</footer>
+
+<script>
+  // Ziyaretçinin işletim sistemine göre ana indirme düğmesini ayarla.
+  (function () {
+    var ua = navigator.userAgent || "";
+    var os = /Android/i.test(ua) ? "android"
+           : /iPhone|iPad|iPod/i.test(ua) ? "ios"
+           : /Mac/i.test(ua) && navigator.maxTouchPoints > 1 ? "ios"
+           : /Win/i.test(ua) ? "windows"
+           : /Mac/i.test(ua) ? "macos"
+           : /Linux|X11/i.test(ua) ? "linux" : null;
+    var labels = {
+      windows: ["server-windows", "⬇ Windows için sunucuyu indir"],
+      linux: ["server-linux", "⬇ Linux için sunucuyu indir"],
+      macos: ["server-macos", "⬇ macOS için sunucuyu indir"],
+      android: ["app-android", "⬇ Android uygulamasını indir"],
+      ios: ["app-ios", "⬇ iOS uygulamasını indir"]
+    };
+    if (os && labels[os]) {
+      var link = document.querySelector('[data-key="' + labels[os][0] + '"]');
+      var btn = document.getElementById("main-download");
+      if (link && btn) { btn.href = link.href; btn.textContent = labels[os][1]; }
+      var row = document.querySelector('tr[data-os="' + os + '"]');
+      if (row) row.classList.add("highlight");
+    }
+    // Son sürüm numarasını göster (başarısız olursa sessizce geç).
+    fetch("https://api.github.com/repos/volkansari/muzikhub/releases/latest")
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (d && d.tag_name) {
+          document.getElementById("version-hint").textContent =
+            "Son sürüm " + d.tag_name + " · Ücretsiz ve açık kaynak · GPL-3.0";
+        }
+      })
+      .catch(function () {});
+  })();
+</script>
+</body>
+</html>

@@ -14,9 +14,41 @@ sıfırdan yazılmış bir **Flutter istemcisi** ve **Rust sunucusu**.
   (dosya kopyalama ve klasör oluşturma hariç — bunlar MüzikHub uzantısıdır).
 
 ```
-app/      Flutter uygulaması (Android + Windows; Bluetooth yalnızca Android)
+app/      Flutter uygulaması (Android, iOS, Windows, Linux; Bluetooth yalnızca Android)
 server/   Rust sunucusu (muzikhub-server)
 ```
+
+## İndir
+
+Tanıtım sayfası: https://volkansari.github.io/muzikhub/
+
+Bağlantılar her zaman [en son sürümü](https://github.com/volkansari/muzikhub/releases/latest)
+indirir. Eski sürümler: [tüm sürümler](https://github.com/volkansari/muzikhub/releases).
+
+### Sunucu (müziği çalan bilgisayar)
+
+Masaüstü yönetim arayüzü dahildir; programı çift tıklayarak açın.
+
+| Platform | 64 bit | 32 bit |
+|---|---|---|
+| Windows | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x64.zip) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-arm64.zip) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x86.zip) |
+| Linux | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x64.tar.gz) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-arm64.tar.gz) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x86.tar.gz) · [ARMv7 (Raspberry Pi)](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-armv7.tar.gz) |
+| macOS | [Apple Silicon](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-arm64.tar.gz) · [Intel](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-x64.tar.gz) | — |
+
+Linux için `libasound2` ve `libdbus-1-3`, arayüz için ayrıca X11/Wayland ve OpenGL gerekir.
+
+### Uygulama (kumanda)
+
+| Platform | İndir | Not |
+|---|---|---|
+| Android | [Tüm cihazlar (universal)](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-universal.apk) | Emin değilseniz bunu seçin |
+| Android | [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-arm64.apk) · [ARM 32 bit](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-arm32.apk) · [x86_64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-android-x86_64.apk) | Daha küçük, cihaza özel |
+| iOS | [IPA (imzasız)](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-ios-unsigned.ipa) | AltStore / Sideloadly ile yüklenir |
+| Windows | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-windows-x64.zip) | |
+| Linux | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-linux-x64.tar.gz) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-linux-arm64.tar.gz) | GTK 3 gerekir |
+
+Bluetooth bağlantısı yalnızca Android uygulamasında vardır; diğer platformlar WiFi ile bağlanır.
+Dosyaları doğrulamak için: [SHA256SUMS.txt](https://github.com/volkansari/muzikhub/releases/latest/download/SHA256SUMS.txt).
 
 ## Sunucu (Rust)
 
