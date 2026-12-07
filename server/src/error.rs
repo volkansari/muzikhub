@@ -22,7 +22,10 @@ impl Ack {
     pub const EXIST: u32 = 56;
 
     pub fn new(code: u32, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
     pub fn arg(m: impl Into<String>) -> Self {
         Self::new(Self::ARG, m)

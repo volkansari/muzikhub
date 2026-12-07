@@ -8,10 +8,14 @@
 //!   `<bayt>` kadar ham veri gönderilir; sunucu veriyi aldıktan sonra `OK`
 //!   ya da `ACK` ile yanıt verir.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
+use tokio::sync::{watch, Notify};
 
 use crate::error::Ack;
 use crate::library::Library;
@@ -21,6 +25,45 @@ use crate::playlists::PlaylistStore;
 pub const GREETING: &str = "OK MPD 0.23.5\n";
 const MAX_LINE: u64 = 64 * 1024;
 
+/// İstemcilere tanınan izinler.
+#[derive(Clone, Copy, Debug)]
+pub struct Permissions {
+    pub allow_upload: bool,
+    pub allow_mkdir: bool,
+    pub allow_playlist_edit: bool,
+}
+
+/// Bağlı bir istemci.
+#[derive(Clone)]
+pub struct ClientInfo {
+    pub id: u64,
+    pub peer: String,
+    pub since: Instant,
+    pub commands: Arc<AtomicU64>,
+    kick: Arc<Notify>,
+}
+
+impl ClientInfo {
+    /// Bağlantıyı sunucu tarafından keser.
+    pub fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    pub fn is_bluetooth(&self) -> bool {
+        self.peer.starts_with("bt:")
+    }
+}
+
+/// Sunucu açıldığından beri sayaçlar.
+#[derive(Default)]
+pub struct Stats {
+    pub connections: AtomicU64,
+    pub rejected: AtomicU64,
+    pub commands: AtomicU64,
+    pub uploads: AtomicU64,
+    pub upload_bytes: AtomicU64,
+}
+
 pub struct Ctx {
     pub core: Mutex<Core>,
     pub library: Arc<Library>,
@@ -28,7 +71,98 @@ pub struct Ctx {
     pub password: Option<String>,
     pub max_upload: u64,
     pub started: Instant,
+    pub perms: Permissions,
+    /// Bu süre boyunca komut gelmezse bağlantı kapatılır.
+    pub idle_timeout: Option<Duration>,
+    /// Aynı anda en fazla bağlantı (0 = sınırsız).
+    pub max_clients: u32,
+    /// Ses çıkış cihazının adı (`outputs` yanıtı için).
+    pub output_name: String,
+    pub stats: Stats,
+    pub clients: Mutex<Vec<ClientInfo>>,
+    next_client: AtomicU64,
+    /// `true` olunca tüm oturumlar kapanır.
+    pub shutdown: watch::Receiver<bool>,
 }
+
+impl Ctx {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        core: Core,
+        library: Arc<Library>,
+        playlists: PlaylistStore,
+        password: Option<String>,
+        max_upload: u64,
+        perms: Permissions,
+        idle_timeout: Option<Duration>,
+        max_clients: u32,
+        output_name: String,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            core: Mutex::new(core),
+            library,
+            playlists,
+            password,
+            max_upload,
+            started: Instant::now(),
+            perms,
+            idle_timeout,
+            max_clients,
+            output_name,
+            stats: Stats::default(),
+            clients: Mutex::new(Vec::new()),
+            next_client: AtomicU64::new(1),
+            shutdown,
+        }
+    }
+
+    pub fn core(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn client_list(&self) -> Vec<ClientInfo> {
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Bağlantı sınırı aşılmadıysa istemciyi kaydeder.
+    fn register(&self, peer: &str) -> Option<ClientInfo> {
+        let mut list = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if self.max_clients > 0 && list.len() >= self.max_clients as usize {
+            return None;
+        }
+        let info = ClientInfo {
+            id: self.next_client.fetch_add(1, Ordering::Relaxed),
+            peer: peer.to_string(),
+            since: Instant::now(),
+            commands: Arc::new(AtomicU64::new(0)),
+            kick: Arc::new(Notify::new()),
+        };
+        list.push(info.clone());
+        Some(info)
+    }
+
+    fn unregister(&self, id: u64) {
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c| c.id != id);
+    }
+}
+
+/// Kayıtlı çalma listesini değiştiren komutlar.
+const PLAYLIST_EDIT_COMMANDS: &[&str] = &[
+    "save",
+    "rm",
+    "rename",
+    "playlistadd",
+    "playlistdelete",
+    "playlistmove",
+    "playlistclear",
+];
 
 pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
@@ -74,15 +208,19 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
 }
 
 fn arg<'a>(args: &'a [String], i: usize) -> Result<&'a str, Ack> {
-    args.get(i).map(|s| s.as_str()).ok_or_else(|| Ack::arg("Eksik argüman"))
+    args.get(i)
+        .map(|s| s.as_str())
+        .ok_or_else(|| Ack::arg("Eksik argüman"))
 }
 
 fn parse_usize(s: &str) -> Result<usize, Ack> {
-    s.parse().map_err(|_| Ack::arg(format!("Sayı bekleniyordu: {s}")))
+    s.parse()
+        .map_err(|_| Ack::arg(format!("Sayı bekleniyordu: {s}")))
 }
 
 fn parse_u32(s: &str) -> Result<u32, Ack> {
-    s.parse().map_err(|_| Ack::arg(format!("Sayı bekleniyordu: {s}")))
+    s.parse()
+        .map_err(|_| Ack::arg(format!("Sayı bekleniyordu: {s}")))
 }
 
 fn parse_bool(s: &str) -> Result<bool, Ack> {
@@ -113,14 +251,60 @@ fn parse_range(s: &str, len: usize) -> Result<(usize, usize), Ack> {
 }
 
 const COMMANDS: &[&str] = &[
-    "add", "addid", "clear", "close", "command_list_begin", "command_list_end",
-    "command_list_ok_begin", "commands", "consume", "currentsong", "delete", "deleteid",
-    "listplaylist", "listplaylistinfo", "listplaylists", "load", "lsinfo", "mkdir", "move",
-    "moveid", "next", "notcommands", "outputs", "password", "pause", "ping", "play", "playid",
-    "playlistadd", "playlistclear", "playlistdelete", "playlistid", "playlistinfo",
-    "playlistmove", "previous", "random", "rename", "repeat", "rescan", "rm", "save", "seek",
-    "seekcur", "seekid", "setvol", "single", "stats", "status", "stop", "tagtypes", "update",
-    "upload", "urlhandlers", "volume",
+    "add",
+    "addid",
+    "clear",
+    "close",
+    "command_list_begin",
+    "command_list_end",
+    "command_list_ok_begin",
+    "commands",
+    "consume",
+    "currentsong",
+    "delete",
+    "deleteid",
+    "listplaylist",
+    "listplaylistinfo",
+    "listplaylists",
+    "load",
+    "lsinfo",
+    "mkdir",
+    "move",
+    "moveid",
+    "next",
+    "notcommands",
+    "outputs",
+    "password",
+    "pause",
+    "ping",
+    "play",
+    "playid",
+    "playlistadd",
+    "playlistclear",
+    "playlistdelete",
+    "playlistid",
+    "playlistinfo",
+    "playlistmove",
+    "previous",
+    "random",
+    "rename",
+    "repeat",
+    "rescan",
+    "rm",
+    "save",
+    "seek",
+    "seekcur",
+    "seekid",
+    "setvol",
+    "single",
+    "stats",
+    "status",
+    "stop",
+    "tagtypes",
+    "update",
+    "upload",
+    "urlhandlers",
+    "volume",
 ];
 
 pub struct Session {
@@ -151,8 +335,24 @@ impl Session {
 
     pub async fn execute(&mut self, args: &[String]) -> Result<String, Ack> {
         let cmd = args[0].to_ascii_lowercase();
-        if !self.authed && !matches!(cmd.as_str(), "password" | "ping" | "close" | "commands" | "notcommands") {
-            return Err(Ack::permission("Bu komut için izniniz yok (parola gerekli)"));
+        if !self.authed
+            && !matches!(
+                cmd.as_str(),
+                "password" | "ping" | "close" | "commands" | "notcommands"
+            )
+        {
+            return Err(Ack::permission(
+                "Bu komut için izniniz yok (parola gerekli)",
+            ));
+        }
+        self.ctx.stats.commands.fetch_add(1, Ordering::Relaxed);
+        if cmd == "mkdir" && !self.ctx.perms.allow_mkdir {
+            return Err(Ack::permission("Klasör oluşturma bu sunucuda kapalı"));
+        }
+        if PLAYLIST_EDIT_COMMANDS.contains(&cmd.as_str()) && !self.ctx.perms.allow_playlist_edit {
+            return Err(Ack::permission(
+                "Çalma listesi düzenleme bu sunucuda kapalı",
+            ));
         }
         let a = |i| arg(args, i);
         let mut out = String::new();
@@ -173,7 +373,10 @@ impl Session {
             }
             "notcommands" | "tagtypes" | "urlhandlers" => {}
             "outputs" => {
-                out.push_str("outputid: 0\noutputname: Varsayılan ses çıkışı\nplugin: rodio\noutputenabled: 1\n");
+                let name = self.ctx.output_name.replace(['\n', '\r'], " ");
+                out.push_str(&format!(
+                    "outputid: 0\noutputname: {name}\nplugin: rodio\noutputenabled: 1\n"
+                ));
             }
             "stats" => {
                 let up = self.ctx.started.elapsed().as_secs();
@@ -201,13 +404,17 @@ impl Session {
             // ------------------------------------------------------- kuyruk
             "add" => {
                 let uri = a(1)?.to_string();
-                let songs = self.blocking(move |ctx| ctx.library.collect_songs(&uri)).await?;
+                let songs = self
+                    .blocking(move |ctx| ctx.library.collect_songs(&uri))
+                    .await?;
                 self.core().add_many(songs);
             }
             "addid" => {
                 let uri = a(1)?.to_string();
                 let pos = args.get(2).map(|p| parse_usize(p)).transpose()?;
-                let songs = self.blocking(move |ctx| ctx.library.collect_songs(&uri)).await?;
+                let songs = self
+                    .blocking(move |ctx| ctx.library.collect_songs(&uri))
+                    .await?;
                 if songs.len() != 1 {
                     return Err(Ack::arg("addid yalnızca tek bir dosya kabul eder"));
                 }
@@ -383,26 +590,42 @@ impl Session {
             "playlistclear" => self.ctx.playlists.clear(a(1)?)?,
 
             "idle" | "noidle" => return Err(Ack::new(Ack::UNKNOWN, "idle desteklenmiyor")),
-            _ => return Err(Ack::new(Ack::UNKNOWN, format!("bilinmeyen komut \"{}\"", args[0]))),
+            _ => {
+                return Err(Ack::new(
+                    Ack::UNKNOWN,
+                    format!("bilinmeyen komut \"{}\"", args[0]),
+                ))
+            }
         }
         Ok(out)
     }
 
     /// `upload <uri> <boyut>` — ham veriyi okuyup dosyaya yazar.
     /// İkinci değer `true` ise bağlantı senkronizasyonu kaybolmuştur ve kapatılmalıdır.
-    async fn upload<R: AsyncBufRead + Unpin>(&mut self, args: &[String], reader: &mut R) -> (Result<(), Ack>, bool) {
+    async fn upload<R: AsyncBufRead + Unpin>(
+        &mut self,
+        args: &[String],
+        reader: &mut R,
+    ) -> (Result<(), Ack>, bool) {
         let size = match args.get(2).and_then(|s| s.parse::<u64>().ok()) {
             Some(s) => s,
             None => return (Err(Ack::arg("Kullanım: upload <yol> <bayt>")), true),
         };
         if size > self.ctx.max_upload {
             return (
-                Err(Ack::arg(format!("Dosya çok büyük (sınır {} bayt)", self.ctx.max_upload))),
+                Err(Ack::arg(format!(
+                    "Dosya çok büyük (sınır {} bayt)",
+                    self.ctx.max_upload
+                ))),
                 true,
             );
         }
         let target = if !self.authed {
-            Err(Ack::permission("Bu komut için izniniz yok (parola gerekli)"))
+            Err(Ack::permission(
+                "Bu komut için izniniz yok (parola gerekli)",
+            ))
+        } else if !self.ctx.perms.allow_upload {
+            Err(Ack::permission("Dosya yükleme bu sunucuda kapalı"))
         } else {
             self.ctx.library.upload_target(&args[1])
         };
@@ -454,11 +677,16 @@ impl Session {
         }
         let no_error = error.is_none();
         if let (true, Some(part), Ok(path)) = (no_error, &part_path, &target) {
-            if path.exists() {
+            if path.exists() && !self.ctx.library.opts.allow_overwrite {
                 error = Some(Ack::exist("Bu adla bir dosya zaten var"));
             } else if let Err(e) = tokio::fs::rename(part, path).await {
                 error = Some(Ack::system(e.to_string()));
             } else {
+                self.ctx.stats.uploads.fetch_add(1, Ordering::Relaxed);
+                self.ctx
+                    .stats
+                    .upload_bytes
+                    .fetch_add(size, Ordering::Relaxed);
                 log::info!("Yüklendi: {} ({} bayt)", args[1], size);
             }
         }
@@ -476,14 +704,35 @@ pub async fn handle_client<S>(ctx: Arc<Ctx>, stream: S, peer: String)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    log::info!("Bağlandı: {peer}");
-    if let Err(e) = run_session(ctx, stream).await {
-        log::debug!("{peer}: {e}");
+    let mut stream = stream;
+    if *ctx.shutdown.borrow() {
+        return;
     }
+    let Some(info) = ctx.register(&peer) else {
+        ctx.stats.rejected.fetch_add(1, Ordering::Relaxed);
+        log::warn!("Reddedildi: {peer} (bağlantı sınırı {})", ctx.max_clients);
+        let msg = Ack::new(Ack::SYSTEM, "Sunucu bağlantı sınırına ulaştı").format(0, "");
+        let _ = stream.write_all(msg.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return;
+    };
+    ctx.stats.connections.fetch_add(1, Ordering::Relaxed);
+    log::info!("Bağlandı: {peer}");
+    let mut shutdown = ctx.shutdown.clone();
+    tokio::select! {
+        res = run_session(ctx.clone(), stream, info.commands.clone()) => {
+            if let Err(e) = res {
+                log::debug!("{peer}: {e}");
+            }
+        }
+        _ = info.kick.notified() => log::info!("Bağlantı yönetici tarafından kesildi: {peer}"),
+        _ = shutdown.wait_for(|stop| *stop) => {}
+    }
+    ctx.unregister(info.id);
     log::info!("Bağlantı kapandı: {peer}");
 }
 
-async fn run_session<S>(ctx: Arc<Ctx>, stream: S) -> std::io::Result<()>
+async fn run_session<S>(ctx: Arc<Ctx>, stream: S, counter: Arc<AtomicU64>) -> std::io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -492,19 +741,33 @@ where
     w.write_all(GREETING.as_bytes()).await?;
     w.flush().await?;
 
+    let idle = ctx.idle_timeout;
     let mut session = Session::new(ctx);
     let mut list: Option<(bool, Vec<Vec<String>>)> = None;
     let mut line = Vec::new();
 
     loop {
         line.clear();
-        let n = (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line).await?;
+        let mut limited = (&mut reader).take(MAX_LINE);
+        let read = limited.read_until(b'\n', &mut line);
+        let n = match idle {
+            Some(t) => match tokio::time::timeout(t, read).await {
+                Ok(r) => r?,
+                Err(_) => {
+                    log::info!("Boşta kalma süresi doldu ({} sn)", t.as_secs());
+                    return Ok(());
+                }
+            },
+            None => read.await?,
+        };
         if n == 0 {
             return Ok(());
         }
+        counter.fetch_add(1, Ordering::Relaxed);
         if line.last() != Some(&b'\n') {
             if n as u64 >= MAX_LINE {
-                w.write_all(Ack::arg("Satır çok uzun").format(0, "").as_bytes()).await?;
+                w.write_all(Ack::arg("Satır çok uzun").format(0, "").as_bytes())
+                    .await?;
             }
             return Ok(());
         }
@@ -519,7 +782,8 @@ where
             }
         };
         if args.is_empty() {
-            w.write_all(Ack::new(Ack::UNKNOWN, "Komut yok").format(0, "").as_bytes()).await?;
+            w.write_all(Ack::new(Ack::UNKNOWN, "Komut yok").format(0, "").as_bytes())
+                .await?;
             w.flush().await?;
             continue;
         }
@@ -537,8 +801,13 @@ where
             let mut failed = false;
             for (i, c) in cmds.iter().enumerate() {
                 let name = c[0].to_ascii_lowercase();
-                if matches!(name.as_str(), "upload" | "close" | "command_list_begin" | "command_list_ok_begin") {
-                    resp.push_str(&Ack::new(Ack::NOT_LIST, "Komut listesinde kullanılamaz").format(i, &name));
+                if matches!(
+                    name.as_str(),
+                    "upload" | "close" | "command_list_begin" | "command_list_ok_begin"
+                ) {
+                    resp.push_str(
+                        &Ack::new(Ack::NOT_LIST, "Komut listesinde kullanılamaz").format(i, &name),
+                    );
                     failed = true;
                     break;
                 }
@@ -569,8 +838,12 @@ where
             "command_list_begin" => list = Some((false, Vec::new())),
             "command_list_ok_begin" => list = Some((true, Vec::new())),
             "command_list_end" => {
-                w.write_all(Ack::new(Ack::NOT_LIST, "Komut listesi başlatılmadı").format(0, &cmd).as_bytes())
-                    .await?;
+                w.write_all(
+                    Ack::new(Ack::NOT_LIST, "Komut listesi başlatılmadı")
+                        .format(0, &cmd)
+                        .as_bytes(),
+                )
+                .await?;
             }
             "upload" => {
                 let (res, fatal) = session.upload(&args, &mut reader).await;
@@ -605,7 +878,10 @@ mod tests {
 
     #[test]
     fn tokenizer() {
-        assert_eq!(tokenize(r#"add "a b/c \"d\".mp3""#).unwrap(), vec!["add", r#"a b/c "d".mp3"#]);
+        assert_eq!(
+            tokenize(r#"add "a b/c \"d\".mp3""#).unwrap(),
+            vec!["add", r#"a b/c "d".mp3"#]
+        );
         assert_eq!(tokenize("  play   3 ").unwrap(), vec!["play", "3"]);
         assert_eq!(tokenize(r#"lsinfo """#).unwrap(), vec!["lsinfo", ""]);
         assert!(tokenize(r#"add "x"#).is_err());

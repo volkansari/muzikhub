@@ -4,30 +4,54 @@
 //! * Albüm/veritabanı yoktur: müzik klasöründeki dosyalar doğrudan listelenir.
 //! * Çalma kuyruğu, kayıtlı çalma listeleri (.m3u), dosya yükleme ve klasör oluşturma.
 //! * İsteğe bağlı Bluetooth RFCOMM (SPP) dinleyicisi.
+//! * Masaüstü yönetim arayüzü (`gui` özelliği): argümansız açılınca ya da `--gui` ile.
+
+// Bazı yardımcılar yalnızca arayüz tarafından kullanılır.
+#![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
 mod bluetooth;
+mod config;
 mod error;
+#[cfg(feature = "gui")]
+mod gui;
 mod library;
+mod logbuf;
 mod player;
 mod playlists;
 mod protocol;
+mod server;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use anyhow::Context;
 use clap::Parser;
-use tokio::net::TcpListener;
 
-use crate::library::Library;
-use crate::player::Core;
-use crate::playlists::PlaylistStore;
-use crate::protocol::{handle_client, Ctx};
+use crate::config::Config;
+use crate::server::{BtState, Server};
 
 #[derive(Parser, Debug)]
-#[command(name = "muzikhub-server", version, about = "MüzikHub için MPD uyumlu müzik sunucusu")]
+#[command(
+    name = "muzikhub-server",
+    version,
+    about = "MüzikHub için MPD uyumlu müzik sunucusu"
+)]
 struct Args {
+    /// Masaüstü yönetim arayüzünü aç
+    #[arg(long, conflicts_with = "headless")]
+    gui: bool,
+
+    /// Arayüz olmadan, yalnızca komut satırında çalış
+    #[arg(long)]
+    headless: bool,
+
+    /// Ayarları bu TOML dosyasından oku (arayüzün kaydettiği biçim).
+    /// Verilirse aşağıdaki ayar seçenekleri yok sayılır.
+    #[arg(short = 'c', long)]
+    config: Option<PathBuf>,
+
+    /// Ses çıkış cihazlarını listele ve çık
+    #[arg(long)]
+    list_devices: bool,
+
     /// Müzik dosyalarının bulunduğu klasör
     #[arg(short = 'm', long, default_value = "music")]
     music_dir: PathBuf,
@@ -56,6 +80,10 @@ struct Args {
     #[arg(long, default_value_t = 80)]
     volume: u8,
 
+    /// Ses çıkış cihazı (adı; `--list-devices` ile görülebilir)
+    #[arg(long)]
+    audio_device: Option<String>,
+
     /// Bluetooth RFCOMM dinleyicisini etkinleştir
     #[arg(long)]
     bluetooth: bool,
@@ -67,87 +95,109 @@ struct Args {
     /// TCP dinleyicisini kapat (yalnızca Bluetooth)
     #[arg(long)]
     no_tcp: bool,
+
+    /// Aynı anda en fazla bağlantı (0 = sınırsız)
+    #[arg(long, default_value_t = 0)]
+    max_clients: u32,
+
+    /// Dosya yüklemeyi ve klasör oluşturmayı kapat
+    #[arg(long)]
+    read_only: bool,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+impl Args {
+    fn to_config(&self) -> Config {
+        let d = Config::default();
+        Config {
+            music_dir: self.music_dir.clone(),
+            playlist_dir: self.playlist_dir.clone(),
+            tcp_enabled: !self.no_tcp,
+            bind: self.bind.clone(),
+            port: self.port,
+            password: self.password.clone().unwrap_or_default(),
+            max_clients: self.max_clients,
+            bluetooth: self.bluetooth,
+            bt_channel: self.bt_channel,
+            audio_device: self.audio_device.clone().unwrap_or_default(),
+            volume: self.volume.min(100),
+            allow_upload: !self.read_only,
+            allow_mkdir: !self.read_only,
+            max_upload_mb: self.max_upload_mb,
+            log_level: std::env::var("RUST_LOG")
+                .ok()
+                .filter(|l| logbuf::parse_level(l).is_some())
+                .unwrap_or(d.log_level.clone()),
+            ..d
+        }
+        .normalized()
+    }
+}
+
+/// Arayüz mü açılsın? `--gui` her zaman; argümansız başlatmada ekran varsa.
+fn want_gui(args: &Args) -> bool {
+    if !cfg!(feature = "gui") || args.headless {
+        return false;
+    }
+    if args.gui {
+        return true;
+    }
+    let no_args = std::env::args_os().len() <= 1;
+    no_args && display_available()
+}
+
+fn display_available() -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        return true;
+    }
+    std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    std::fs::create_dir_all(&args.music_dir)
-        .with_context(|| format!("Müzik klasörü oluşturulamadı: {}", args.music_dir.display()))?;
-    let music_dir = args.music_dir.canonicalize()?;
-    let library = Arc::new(Library::new(music_dir.clone()));
-    let playlists = PlaylistStore::new(args.playlist_dir.clone())
-        .with_context(|| format!("Çalma listesi klasörü oluşturulamadı: {}", args.playlist_dir.display()))?;
-
-    let output = match player::open_output() {
-        Ok(h) => Some(h),
-        Err(e) => {
-            log::error!("Ses çıkışı açılamadı ({e}); çalma devre dışı.");
-            None
+    if args.list_devices {
+        for d in player::output_devices() {
+            println!("{d}");
         }
-    };
-
-    let ctx = Arc::new(Ctx {
-        core: Mutex::new(Core::new(output, library.clone(), args.volume)),
-        library,
-        playlists,
-        password: args.password.clone().filter(|p| !p.is_empty()),
-        max_upload: args.max_upload_mb.saturating_mul(1024 * 1024),
-        started: Instant::now(),
-    });
-
-    log::info!("Müzik klasörü: {}", music_dir.display());
-
-    // Şarkı bitişlerini izleyen görev
-    {
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let mut iv = tokio::time::interval(Duration::from_millis(250));
-            loop {
-                iv.tick().await;
-                ctx.core.lock().unwrap_or_else(|e| e.into_inner()).tick();
-            }
-        });
-    }
-
-    if args.bluetooth {
-        if let Err(e) = bluetooth::start(ctx.clone(), args.bt_channel).await {
-            log::error!("Bluetooth başlatılamadı: {e:#}");
-            if args.no_tcp {
-                return Err(e);
-            }
-        }
-    }
-
-    if args.no_tcp {
-        log::info!("TCP kapalı; yalnızca Bluetooth. Çıkmak için Ctrl+C.");
-        tokio::signal::ctrl_c().await?;
         return Ok(());
     }
 
-    let addr = format!("{}:{}", args.bind, args.port);
-    let listener = TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("{addr} dinlenemedi"))?;
-    log::info!("TCP dinleniyor: {addr}");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
 
-    loop {
-        tokio::select! {
-            res = listener.accept() => {
-                match res {
-                    Ok((stream, peer)) => {
-                        let _ = stream.set_nodelay(true);
-                        tokio::spawn(handle_client(ctx.clone(), stream, peer.to_string()));
-                    }
-                    Err(e) => log::warn!("accept hatası: {e}"),
-                }
+    if want_gui(&args) {
+        #[cfg(feature = "gui")]
+        {
+            let path = args.config.clone().unwrap_or_else(config::default_path);
+            let (cfg, load_error) = Config::load_or_default(&path);
+            logbuf::init(cfg.log_filter());
+            if let Some(e) = &load_error {
+                log::error!("Ayar dosyası okunamadı, varsayılanlar kullanılıyor: {e}");
             }
-            _ = tokio::signal::ctrl_c() => {
-                log::info!("Kapatılıyor");
-                return Ok(());
-            }
+            return gui::run(rt, path, cfg);
         }
     }
+
+    let cfg = match &args.config {
+        Some(path) => Config::load(path)?,
+        None => args.to_config(),
+    };
+    logbuf::init(cfg.log_filter());
+    if let Some(path) = &args.config {
+        log::info!("Ayarlar: {}", path.display());
+    }
+    rt.block_on(run_headless(cfg))
+}
+
+async fn run_headless(cfg: Config) -> anyhow::Result<()> {
+    let server = Server::start(&cfg).await?;
+    if let BtState::Failed(e) = &server.bt_state {
+        log::warn!("Bluetooth kullanılamıyor: {e}");
+    }
+    log::info!("Çalışıyor. Çıkmak için Ctrl+C.");
+    tokio::signal::ctrl_c().await?;
+    log::info!("Kapatılıyor");
+    server.stop();
+    Ok(())
 }

@@ -44,7 +44,9 @@ impl PlaylistStore {
             if p.extension().and_then(|x| x.to_str()) != Some("m3u") {
                 continue;
             }
-            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
             if stem.starts_with('.') {
                 continue;
             }
@@ -64,7 +66,8 @@ impl PlaylistStore {
 
     pub fn load(&self, name: &str) -> Result<Vec<String>, Ack> {
         let p = self.path(name)?;
-        let text = std::fs::read_to_string(&p).map_err(|_| Ack::no_exist("Böyle bir çalma listesi yok"))?;
+        let text = std::fs::read_to_string(&p)
+            .map_err(|_| Ack::no_exist("Böyle bir çalma listesi yok"))?;
         Ok(text
             .lines()
             .map(|l| l.trim())
@@ -97,7 +100,11 @@ impl PlaylistStore {
 
     /// `playlistadd`: liste yoksa oluşturur.
     pub fn append(&self, name: &str, uris: &[String]) -> Result<(), Ack> {
-        let mut list = if self.exists(name) { self.load(name)? } else { Vec::new() };
+        let mut list = if self.exists(name) {
+            self.load(name)?
+        } else {
+            Vec::new()
+        };
         list.extend_from_slice(uris);
         self.write(name, &list)
     }

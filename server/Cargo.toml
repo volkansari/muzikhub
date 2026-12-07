@@ -1,25 +1,39 @@
 [package]
 name = "muzikhub-server"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "MüzikHub sunucusu: MPD uyumlu, dosya tabanlı müzik sunucusu (WiFi/TCP + Bluetooth RFCOMM)"
 license = "GPL-3.0-or-later"
 
 [features]
-default = []
+default = ["gui"]
+# Masaüstü yönetim arayüzü (egui). `--no-default-features` ile yalnızca komut satırı.
+gui = ["dep:eframe", "dep:egui", "dep:winit", "dep:rfd", "dep:auto-launch", "dep:if-addrs"]
 # Linux'ta Bluetooth (BlueZ) desteği. Windows'ta Bluetooth her zaman derlenir.
 bluetooth = ["dep:bluer", "dep:futures-util"]
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
-env_logger = "0.11"
+directories = "6"
 fastrand = "2"
 humantime = "2"
 lofty = "0.22"
-log = "0.4"
+log = { version = "0.4", features = ["std"] }
 rodio = { version = "0.20", features = ["symphonia-all"] }
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
+toml = "1"
+
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
+# eframe winit'in varsayılan özelliklerini (wayland-dlopen vb.) kapalı bırakır; burada açılır.
+winit = { version = "0.30.13", optional = true }
+# Simge ve emoji fontları (▶ ⏹ 📂 vb.)
+egui = { version = "0.38", optional = true, default-features = false, features = ["monochrome_emoji_fonts"] }
+rfd = { version = "0.18", optional = true, default-features = false, features = ["xdg-portal"] }
+auto-launch = { version = "0.6", optional = true }
+if-addrs = { version = "0.15", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"], optional = true }
@@ -30,6 +44,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Devices_Bluetooth", "Win32_System_Com",
+    "Win32_System_Console",
 ] }
 
 [profile.release]

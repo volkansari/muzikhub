@@ -33,8 +33,45 @@ cargo build --release
   ```bash
   cargo build --release --features bluetooth
   ```
+- Masaüstü arayüzü varsayılan olarak derlenir. Yalnızca komut satırı sürümü için:
+  `cargo build --release --no-default-features`.
 
-### Çalıştırma
+### Masaüstü arayüzü
+
+`muzikhub-server` programı argümansız açılınca (ör. çift tıklayınca) yönetim arayüzü gelir;
+`--gui` ile her zaman açılır.
+
+- **Durum:** sunucuyu başlat / durdur / yeniden başlat; telefona girilecek IP adresleri
+  (kopyalanabilir), Bluetooth ve ses çıkışı durumu; çalan şarkı, ilerleme çubuğu, çalma
+  düğmeleri, ses düzeyi, karışık/tekrar modları ve kuyruk; istatistikler; kütüphane taraması
+  (klasör, şarkı sayısı, toplam boyut).
+- **Bağlantılar:** bağlı istemciler (adres, WiFi/Bluetooth, süre, komut sayısı); tek tek ya da
+  topluca bağlantı kesme.
+- **Ayarlar:**
+  - *Genel:* müzik ve çalma listesi klasörleri, günlük düzeyi
+  - *Ağ:* TCP aç/kapat, dinleme adresi, port, parola (rastgele üretme), en fazla bağlantı,
+    boşta kalma zaman aşımı
+  - *Bluetooth:* aç/kapat, hizmet adı, RFCOMM kanalı
+  - *Ses:* çıkış cihazı seçimi, en yüksek ve başlangıç ses düzeyi, başlangıç çalma modları
+  - *Kütüphane:* gizli dosyalar, sembolik bağlantılar, çalınabilir dosya uzantıları
+  - *İzinler:* dosya yükleme, üzerine yazma, en büyük dosya boyutu, klasör oluşturma, çalma
+    listesi düzenleme, tek tıkla salt okunur
+  - *Arayüz:* sunucuyu otomatik başlat, simge durumunda başlat, oturum açılınca başlat,
+    kapatırken onay, tema (sistem/açık/koyu), arayüz ölçeği
+  - Kaydet, kaydet ve uygula (sunucuyu yeniden başlatır), geri al, varsayılanlar,
+    dışa/içe aktar (TOML)
+- **Günlük:** düzeye göre süzme, arama, kopyalama, dosyaya kaydetme.
+
+Ayarlar bir TOML dosyasında saklanır (yolu *Ayarlar → Arayüz* ve *Hakkında* sayfasında yazar).
+Aynı dosya arayüzsüz çalıştırmada da kullanılabilir:
+
+```bash
+muzikhub-server --headless --config ~/.config/MuzikHub/config.toml
+```
+
+Linux'ta arayüz için X11 ya da Wayland ve OpenGL gerekir (masaüstü dağıtımlarında hazır gelir).
+
+### Komut satırı
 
 ```bash
 muzikhub-server --music-dir /srv/muzik --playlist-dir /srv/listeler
@@ -44,6 +81,8 @@ muzikhub-server --music-dir ~/Muzik --bluetooth --no-tcp    # yalnızca Bluetoot
 
 | Seçenek | Varsayılan | Açıklama |
 |---|---|---|
+| `--gui` / `--headless` | — | Arayüzü zorla aç / arayüz olmadan çalış |
+| `-c, --config` | — | Ayarları TOML dosyasından oku (diğer ayar seçenekleri yok sayılır) |
 | `-m, --music-dir` | `music` | Listelenecek ve çalınacak müzik klasörü |
 | `--playlist-dir` | `playlists` | Çalma listelerinin (`.m3u`) saklandığı klasör |
 | `-b, --bind` | `0.0.0.0` | Dinlenecek adres |
@@ -51,14 +90,17 @@ muzikhub-server --music-dir ~/Muzik --bluetooth --no-tcp    # yalnızca Bluetoot
 | `--password` | — | Bağlantı parolası (`MUZIKHUB_PASSWORD` ortam değişkeni de olur) |
 | `--max-upload-mb` | `2048` | En büyük yükleme boyutu |
 | `--volume` | `80` | Başlangıç ses düzeyi |
+| `--audio-device` | sistem varsayılanı | Ses çıkış cihazı (`--list-devices` ile listelenir) |
 | `--bluetooth` | kapalı | Bluetooth RFCOMM dinleyicisini aç |
 | `--bt-channel` | `1` | RFCOMM kanalı (Linux; Windows otomatik seçer) |
 | `--no-tcp` | kapalı | TCP'yi kapat |
+| `--max-clients` | `0` | Aynı anda en fazla bağlantı (0 = sınırsız) |
+| `--read-only` | kapalı | Dosya yüklemeyi ve klasör oluşturmayı kapat |
 
 Günlük ayrıntısı: `RUST_LOG=debug`.
 
 Desteklenen biçimler: mp3, flac, ogg/vorbis, wav, m4a/aac/alac, aiff.
-Gizli (`.` ile başlayan) dosya ve klasörler gösterilmez.
+Gizli (`.` ile başlayan) dosya ve klasörler varsayılan olarak gösterilmez.
 
 ### Bluetooth kurulumu
 

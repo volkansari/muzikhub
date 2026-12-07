@@ -16,18 +16,39 @@ mod windows;
 #[cfg(all(target_os = "linux", feature = "bluetooth"))]
 mod linux;
 
+/// Çalışan Bluetooth dinleyicisi; bırakıldığında hizmet kaydı silinir ve dinleme durur.
+pub struct BtGuard {
+    _inner: Box<dyn Send>,
+    /// Kullanıcıya gösterilecek açıklama (ör. "kanal 3").
+    pub description: String,
+}
+
+/// Bu derlemede Bluetooth desteği var mı?
+pub const SUPPORTED: bool = cfg!(any(
+    windows,
+    all(target_os = "linux", feature = "bluetooth")
+));
+
 #[cfg(windows)]
-pub async fn start(ctx: Arc<Ctx>, _channel: u8) -> anyhow::Result<()> {
-    windows::start(ctx, tokio::runtime::Handle::current())
+pub async fn start(ctx: Arc<Ctx>, _channel: u8, name: &str) -> anyhow::Result<BtGuard> {
+    let (listener, port) = windows::start(ctx, tokio::runtime::Handle::current(), name)?;
+    Ok(BtGuard {
+        _inner: Box::new(listener),
+        description: format!("RFCOMM kanal {port}"),
+    })
 }
 
 #[cfg(all(target_os = "linux", feature = "bluetooth"))]
-pub async fn start(ctx: Arc<Ctx>, channel: u8) -> anyhow::Result<()> {
-    linux::start(ctx, channel).await
+pub async fn start(ctx: Arc<Ctx>, channel: u8, name: &str) -> anyhow::Result<BtGuard> {
+    let (task, adapter) = linux::start(ctx, channel, name).await?;
+    Ok(BtGuard {
+        _inner: Box::new(task),
+        description: format!("{adapter}, RFCOMM kanal {channel}"),
+    })
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", feature = "bluetooth"))))]
-pub async fn start(_ctx: Arc<Ctx>, _channel: u8) -> anyhow::Result<()> {
+pub async fn start(_ctx: Arc<Ctx>, _channel: u8, _name: &str) -> anyhow::Result<BtGuard> {
     anyhow::bail!(
         "Bu derlemede Bluetooth desteği yok. Linux'ta `cargo build --release --features bluetooth` ile derleyin."
     )

@@ -25,20 +25,51 @@ pub struct Meta {
     pub track: Option<u32>,
 }
 
-pub struct Library {
-    pub root: PathBuf,
-    cache: Mutex<HashMap<PathBuf, (Option<SystemTime>, Meta)>>,
+/// Kütüphanenin davranışını belirleyen ayarlar.
+#[derive(Clone, Debug)]
+pub struct LibraryOptions {
+    /// `.` ile başlayan dosya ve klasörleri göster.
+    pub show_hidden: bool,
+    /// Sembolik bağlantıları izle.
+    pub follow_symlinks: bool,
+    /// Çalınabilir uzantılar (noktasız, küçük harf).
+    pub extensions: Vec<String>,
+    /// Yüklemede var olan dosyanın üzerine yazılabilir.
+    pub allow_overwrite: bool,
 }
 
-pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+impl Default for LibraryOptions {
+    fn default() -> Self {
+        Self {
+            show_hidden: false,
+            follow_symlinks: true,
+            extensions: AUDIO_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
+            allow_overwrite: false,
+        }
+    }
+}
+
+/// Kütüphane taraması özeti.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScanStats {
+    pub dirs: u64,
+    pub songs: u64,
+    pub bytes: u64,
+}
+
+pub struct Library {
+    pub root: PathBuf,
+    pub opts: LibraryOptions,
+    cache: Mutex<HashMap<PathBuf, (Option<SystemTime>, Meta)>>,
 }
 
 fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
+}
+
+/// Yarım kalmış yükleme dosyası (`.ad.mp3.part`): hiçbir zaman gösterilmez.
+fn is_partial_upload(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(".part")
 }
 
 /// URI'yi normalize eder: baştaki/sondaki `/` kaldırılır, boş parçalar atılır.
@@ -49,7 +80,12 @@ pub fn normalize_uri(uri: &str) -> Result<String, Ack> {
         if part.is_empty() {
             continue;
         }
-        if part == "." || part == ".." || part.contains('\\') || part.contains(':') || part.contains('\0') {
+        if part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains(':')
+            || part.contains('\0')
+        {
             return Err(Ack::arg(format!("Geçersiz yol: {uri}")));
         }
         parts.push(part);
@@ -62,8 +98,71 @@ pub fn format_time(t: SystemTime) -> String {
 }
 
 impl Library {
-    pub fn new(root: PathBuf) -> Self {
-        Self { root, cache: Mutex::new(HashMap::new()) }
+    pub fn new(root: PathBuf, opts: LibraryOptions) -> Self {
+        Self {
+            root,
+            opts,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn is_audio(&self, path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                let e = e.to_ascii_lowercase();
+                self.opts.extensions.contains(&e)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Bir klasör girdisinin listelenip listelenmeyeceği.
+    fn visible(&self, name: &str) -> bool {
+        !is_partial_upload(name) && (self.opts.show_hidden || !is_hidden(name))
+    }
+
+    /// Sembolik bağlantı ayarına göre girdinin klasör olup olmadığı; `None` = atla.
+    fn entry_is_dir(&self, entry: &std::fs::DirEntry) -> Option<bool> {
+        let ft = entry.file_type().ok()?;
+        if ft.is_symlink() {
+            if !self.opts.follow_symlinks {
+                return None;
+            }
+            return Some(entry.path().is_dir());
+        }
+        Some(ft.is_dir())
+    }
+
+    /// Tüm kütüphaneyi tarar: klasör, şarkı sayısı ve toplam boyut.
+    pub fn scan_stats(&self) -> ScanStats {
+        let mut st = ScanStats::default();
+        self.scan_dir(&self.root, &mut st, 0);
+        st
+    }
+
+    fn scan_dir(&self, path: &Path, st: &mut ScanStats, depth: u32) {
+        if depth > 32 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(path) else {
+            return;
+        };
+        for e in rd.flatten() {
+            if !self.visible(&e.file_name().to_string_lossy()) {
+                continue;
+            }
+            match self.entry_is_dir(&e) {
+                Some(true) => {
+                    st.dirs += 1;
+                    self.scan_dir(&e.path(), st, depth + 1);
+                }
+                Some(false) if self.is_audio(&e.path()) => {
+                    st.songs += 1;
+                    st.bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// URI'yi müzik klasörü içindeki mutlak yola çevirir.
@@ -132,7 +231,8 @@ impl Library {
     pub fn lsinfo(&self, uri: &str) -> Result<String, Ack> {
         let norm = normalize_uri(uri)?;
         let path = self.resolve(&norm)?;
-        let md = std::fs::metadata(&path).map_err(|_| Ack::no_exist("Böyle bir dosya ya da klasör yok"))?;
+        let md = std::fs::metadata(&path)
+            .map_err(|_| Ack::no_exist("Böyle bir dosya ya da klasör yok"))?;
         if md.is_file() {
             return Ok(self.song_info(&norm));
         }
@@ -141,19 +241,15 @@ impl Library {
         let rd = std::fs::read_dir(&path).map_err(|e| Ack::system(e.to_string()))?;
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if is_hidden(&name) {
+            if !self.visible(&name) {
                 continue;
             }
-            let Ok(ft) = entry.file_type() else { continue };
-            // Sembolik bağlantıları takip et
-            let is_dir = if ft.is_symlink() {
-                entry.path().is_dir()
-            } else {
-                ft.is_dir()
+            let Some(is_dir) = self.entry_is_dir(&entry) else {
+                continue;
             };
             if is_dir {
                 dirs.push((name, entry.metadata().ok().and_then(|m| m.modified().ok())));
-            } else if is_audio(&entry.path()) {
+            } else if self.is_audio(&entry.path()) {
                 files.push(name);
             }
         }
@@ -185,9 +281,10 @@ impl Library {
     pub fn collect_songs(&self, uri: &str) -> Result<Vec<String>, Ack> {
         let norm = normalize_uri(uri)?;
         let path = self.resolve(&norm)?;
-        let md = std::fs::metadata(&path).map_err(|_| Ack::no_exist("Böyle bir dosya ya da klasör yok"))?;
+        let md = std::fs::metadata(&path)
+            .map_err(|_| Ack::no_exist("Böyle bir dosya ya da klasör yok"))?;
         if md.is_file() {
-            if !is_audio(&path) {
+            if !self.is_audio(&path) {
                 return Err(Ack::arg("Desteklenmeyen dosya türü"));
             }
             return Ok(vec![norm]);
@@ -201,22 +298,27 @@ impl Library {
         if depth > 32 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(path) else { return };
+        let Ok(rd) = std::fs::read_dir(path) else {
+            return;
+        };
         let mut entries: Vec<_> = rd
             .flatten()
-            .filter(|e| !is_hidden(&e.file_name().to_string_lossy()))
+            .filter(|e| self.visible(&e.file_name().to_string_lossy()))
+            .filter_map(|e| self.entry_is_dir(&e).map(|d| (e, d)))
             .collect();
-        entries.sort_by_key(|e| {
-            let p = e.path();
-            (!p.is_dir(), e.file_name().to_string_lossy().to_lowercase())
-        });
-        for e in entries {
+        entries
+            .sort_by_key(|(e, is_dir)| (!is_dir, e.file_name().to_string_lossy().to_lowercase()));
+        for (e, is_dir) in entries {
             let name = e.file_name().to_string_lossy().to_string();
-            let child_uri = if uri.is_empty() { name.clone() } else { format!("{uri}/{name}") };
+            let child_uri = if uri.is_empty() {
+                name.clone()
+            } else {
+                format!("{uri}/{name}")
+            };
             let p = e.path();
-            if p.is_dir() {
+            if is_dir {
                 self.walk(&p, &child_uri, out, depth + 1);
-            } else if is_audio(&p) {
+            } else if self.is_audio(&p) {
                 out.push(child_uri);
             }
         }
@@ -248,7 +350,10 @@ impl Library {
             return Err(Ack::arg("Gizli dosya yüklenemez"));
         }
         let path = self.resolve(&norm)?;
-        if path.exists() {
+        if path.is_dir() {
+            return Err(Ack::exist("Bu adla bir klasör var"));
+        }
+        if path.exists() && !self.opts.allow_overwrite {
             return Err(Ack::exist("Bu adla bir dosya zaten var"));
         }
         let parent = path.parent().ok_or_else(|| Ack::arg("Geçersiz yol"))?;
@@ -274,7 +379,10 @@ fn read_meta(path: &Path) -> Meta {
     }
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
         meta.title = tag.title().map(|s| s.to_string()).filter(|s| !s.is_empty());
-        meta.artist = tag.artist().map(|s| s.to_string()).filter(|s| !s.is_empty());
+        meta.artist = tag
+            .artist()
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
         meta.album = tag.album().map(|s| s.to_string()).filter(|s| !s.is_empty());
         meta.track = tag.track();
     }

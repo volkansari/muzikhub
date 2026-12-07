@@ -34,25 +34,98 @@ impl PlayState {
     }
 }
 
-/// Ses cihazını ayrı bir iş parçacığında açar (`OutputStream` `Send` değildir)
-/// ve paylaşılabilir tutamacı döndürür.
-pub fn open_output() -> anyhow::Result<OutputStreamHandle> {
+/// Açık bir ses çıkışı. Bırakıldığında cihaz kapatılır.
+pub struct AudioOutput {
+    pub handle: OutputStreamHandle,
+    /// Kullanılan cihazın adı.
+    pub name: String,
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+/// Sistemdeki ses çıkış cihazlarının adları.
+pub fn output_devices() -> Vec<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let mut names: Vec<String> = host
+        .output_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    names.dedup();
+    names
+}
+
+/// Ses cihazını ayrı bir iş parçacığında açar (`OutputStream` `Send` değildir).
+/// `device` boşsa ya da bulunamazsa sistemin varsayılan cihazı kullanılır.
+pub fn open_output(device: &str) -> anyhow::Result<AudioOutput> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
     let (tx, rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let wanted = device.trim().to_string();
     std::thread::Builder::new()
         .name("audio-output".into())
-        .spawn(move || match OutputStream::try_default() {
-            Ok((stream, handle)) => {
-                let _ = tx.send(Ok(handle));
-                let _keep = stream;
-                loop {
-                    std::thread::park();
+        .spawn(move || {
+            let host = rodio::cpal::default_host();
+            let mut chosen = None;
+            if !wanted.is_empty() {
+                chosen = host
+                    .output_devices()
+                    .ok()
+                    .and_then(|mut it| it.find(|d| d.name().map(|n| n == wanted).unwrap_or(false)));
+                if chosen.is_none() {
+                    log::warn!("Ses cihazı bulunamadı: \"{wanted}\"; varsayılan kullanılıyor");
                 }
             }
-            Err(e) => {
-                let _ = tx.send(Err(e.to_string()));
+            let chosen = chosen.or_else(|| host.default_output_device());
+            let name = chosen
+                .as_ref()
+                .and_then(|d| d.name().ok())
+                .unwrap_or_else(|| "Varsayılan ses çıkışı".into());
+            let res = match &chosen {
+                Some(d) => OutputStream::try_from_device(d),
+                None => OutputStream::try_default(),
+            };
+            match res {
+                Ok((stream, handle)) => {
+                    let _ = tx.send(Ok((handle, name)));
+                    // Sunucu durdurulana kadar akışı açık tut.
+                    let _ = stop_rx.recv();
+                    drop(stream);
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                }
             }
         })?;
-    rx.recv()?.map_err(anyhow::Error::msg)
+    let (handle, name) = rx.recv()?.map_err(anyhow::Error::msg)?;
+    Ok(AudioOutput {
+        handle,
+        name,
+        _stop: stop_tx,
+    })
+}
+
+/// Başlangıç çalma ayarları.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerOptions {
+    pub volume: u8,
+    pub max_volume: u8,
+    pub repeat: bool,
+    pub random: bool,
+    pub single: bool,
+    pub consume: bool,
+}
+
+impl Default for PlayerOptions {
+    fn default() -> Self {
+        Self {
+            volume: 80,
+            max_volume: 100,
+            repeat: false,
+            random: false,
+            single: false,
+            consume: false,
+        }
+    }
 }
 
 pub struct Core {
@@ -63,6 +136,7 @@ pub struct Core {
     pub current: Option<usize>,
     pub state: PlayState,
     pub volume: u8,
+    pub max_volume: u8,
     pub random: bool,
     pub repeat: bool,
     pub single: bool,
@@ -74,7 +148,12 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(output: Option<OutputStreamHandle>, library: Arc<Library>, volume: u8) -> Self {
+    pub fn new(
+        output: Option<OutputStreamHandle>,
+        library: Arc<Library>,
+        opts: PlayerOptions,
+    ) -> Self {
+        let max_volume = opts.max_volume.clamp(1, 100);
         Self {
             output,
             sink: None,
@@ -82,11 +161,12 @@ impl Core {
             queue: Vec::new(),
             current: None,
             state: PlayState::Stop,
-            volume: volume.min(100),
-            random: false,
-            repeat: false,
-            single: false,
-            consume: false,
+            volume: opts.volume.min(max_volume),
+            max_volume,
+            random: opts.random,
+            repeat: opts.repeat,
+            single: opts.single,
+            consume: opts.consume,
             version: 1,
             next_id: 1,
             duration: None,
@@ -306,7 +386,11 @@ impl Core {
         }
         if self.random {
             if len == 1 {
-                return if self.repeat || cur.is_none() { Some(0) } else { None };
+                return if self.repeat || cur.is_none() {
+                    Some(0)
+                } else {
+                    None
+                };
             }
             loop {
                 let n = fastrand::usize(..len);
@@ -360,7 +444,10 @@ impl Core {
     }
 
     pub fn seek(&mut self, secs: f64) -> Result<(), Ack> {
-        let sink = self.sink.as_ref().ok_or_else(|| Ack::new(Ack::PLAYER_SYNC, "Çalan şarkı yok"))?;
+        let sink = self
+            .sink
+            .as_ref()
+            .ok_or_else(|| Ack::new(Ack::PLAYER_SYNC, "Çalan şarkı yok"))?;
         let target = secs.max(0.0);
         let target = match self.duration {
             Some(d) if target > d => d,
@@ -371,11 +458,14 @@ impl Core {
     }
 
     pub fn elapsed(&self) -> f64 {
-        self.sink.as_ref().map(|s| s.get_pos().as_secs_f64()).unwrap_or(0.0)
+        self.sink
+            .as_ref()
+            .map(|s| s.get_pos().as_secs_f64())
+            .unwrap_or(0.0)
     }
 
     pub fn set_volume(&mut self, v: i64) {
-        self.volume = v.clamp(0, 100) as u8;
+        self.volume = v.clamp(0, self.max_volume as i64) as u8;
         if let Some(s) = &self.sink {
             s.set_volume(self.volume as f32 / 100.0);
         }
