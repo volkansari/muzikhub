@@ -46,7 +46,7 @@ pub fn run(rt: tokio::runtime::Runtime, path: PathBuf, cfg: Config) -> anyhow::R
     let result = match result {
         Err(e) if state.is_some() => {
             log::warn!("OpenGL kullanılamıyor ({e}); arayüz Direct3D 12 ile açılıyor");
-            run_with(eframe::Renderer::Wgpu, &mut state)
+            run_direct3d(&mut state)
         }
         r => r,
     };
@@ -81,6 +81,26 @@ fn run_with(renderer: eframe::Renderer, state: &mut Option<StartState>) -> efram
             Ok(Box::new(App::new(cc, rt, path, cfg)))
         }),
     )
+}
+
+/// wgpu sürücü hatalarında `Err` döndürmek yerine panikler; açılış sırasındaki
+/// panik de hataya çevrilir ki kullanıcı hata penceresini görsün.
+#[cfg(windows)]
+fn run_direct3d(state: &mut Option<StartState>) -> eframe::Result {
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+    let run = AssertUnwindSafe(|| run_with(eframe::Renderer::Wgpu, state));
+    match catch_unwind(run) {
+        Ok(r) => r,
+        Err(p) if state.is_some() => {
+            let msg = match p.downcast_ref::<String>() {
+                Some(s) => s.clone(),
+                None => "Direct3D 12 başlatılamadı".to_string(),
+            };
+            Err(eframe::Error::AppCreation(msg.into()))
+        }
+        Err(p) => resume_unwind(p),
+    }
 }
 
 /// Yalnızca Direct3D 12; eski ekran kartlarında da açılsın diye düşük sınırlarla.

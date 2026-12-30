@@ -64,7 +64,19 @@ jobs:
           FEATURES=""
           if [ -n "${{ matrix.features }}" ]; then FEATURES="--features ${{ matrix.features }}"; fi
           if [ "${{ matrix.cross }}" = "true" ]; then CARGO=cross; else CARGO=cargo; fi
-          $RUN $CARGO build --release --target ${{ matrix.target }} $FEATURES
+          PATCH=()
+          if [ "${{ matrix.name }}" = "windows-x86" ]; then
+            # wgpu-hal, Direct3D 12 boru hattı akışını her zaman 8 bayta hizalar; 32 bitte
+            # işaretçi boyutu (4) gerekir, yoksa CreatePipelineState E_INVALIDARG döner.
+            cargo fetch --target ${{ matrix.target }}
+            V=$(grep -A1 '^name = "wgpu-hal"' Cargo.lock | tr -d '\r' | sed -n 's/^version = "\(.*\)"/\1/p')
+            cp -r "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/wgpu-hal-$V ../wgpu-hal
+            F=../wgpu-hal/src/dx12/pipeline_desc.rs
+            grep -q 'self.align_to(8);' $F || { echo "::error::wgpu-hal $V yaması uygulanamadı"; exit 1; }
+            sed -i 's/self\.align_to(8);/self.align_to(size_of::<*const ()>());/' $F
+            PATCH=(--config 'patch.crates-io.wgpu-hal.path="../wgpu-hal"')
+          fi
+          $RUN $CARGO build --release --target ${{ matrix.target }} $FEATURES "${PATCH[@]}"
 
       - name: Test
         if: matrix.name == 'linux-x64' || matrix.name == 'windows-x64' || matrix.name == 'macos-arm64'
