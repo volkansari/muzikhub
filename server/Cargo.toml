@@ -9,7 +9,7 @@ license = "GPL-3.0-or-later"
 [features]
 default = ["gui"]
 # Masaüstü yönetim arayüzü (egui). `--no-default-features` ile yalnızca komut satırı.
-gui = ["dep:eframe", "dep:egui", "dep:winit", "dep:rfd", "dep:auto-launch", "dep:if-addrs"]
+gui = ["dep:eframe", "dep:egui", "dep:wgpu", "dep:winit", "dep:rfd", "dep:auto-launch", "dep:if-addrs"]
 # Linux'ta Bluetooth (BlueZ) desteği. Windows'ta Bluetooth her zaman derlenir.
 bluetooth = ["dep:bluer", "dep:futures-util"]
 
@@ -41,6 +41,9 @@ bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"], optional = true
 futures-util = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# OpenGL 2.0 sürücüsü olmayan Windows'ta arayüz Direct3D 12 ile çizilir (bkz. gui::run).
+eframe = { version = "0.38", optional = true, default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",

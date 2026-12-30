@@ -34,6 +34,33 @@ pub fn run(rt: tokio::runtime::Runtime, path: PathBuf, cfg: Config) -> anyhow::R
     #[cfg(windows)]
     detach_console();
 
+    // Uygulama ancak çizim yüzeyi hazır olunca kurulur; o ana dek başarısız olan
+    // bir çizici durumu tüketmez ve sıradaki denenebilir.
+    let mut state = Some((rt, path, cfg));
+    let result = run_with(eframe::Renderer::Glow, &mut state);
+
+    // Ekran kartı sürücüsü kurulu olmayan Windows'ta (ayrıca uzak masaüstü ve sanal
+    // makinelerde) yalnızca OpenGL 1.1 vardır. Direct3D 12 Windows 10 ile gelir ve
+    // ekran kartı yoksa yazılımla (WARP) çizer.
+    #[cfg(windows)]
+    let result = match result {
+        Err(e) if state.is_some() => {
+            log::warn!("OpenGL kullanılamıyor ({e}); arayüz Direct3D 12 ile açılıyor");
+            run_with(eframe::Renderer::Wgpu, &mut state)
+        }
+        r => r,
+    };
+
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        show_startup_error(&e.to_string());
+    }
+    result.map_err(|e| anyhow::anyhow!("Arayüz başlatılamadı: {e}"))
+}
+
+type StartState = (tokio::runtime::Runtime, PathBuf, Config);
+
+fn run_with(renderer: eframe::Renderer, state: &mut Option<StartState>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
@@ -41,14 +68,52 @@ pub fn run(rt: tokio::runtime::Runtime, path: PathBuf, cfg: Config) -> anyhow::R
             .with_inner_size([1000.0, 700.0])
             .with_min_inner_size([760.0, 500.0])
             .with_icon(Arc::new(app_icon())),
+        renderer,
+        #[cfg(windows)]
+        wgpu_options: direct3d_options(),
         ..Default::default()
     };
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, rt, path, cfg)))),
+        Box::new(move |cc| {
+            let (rt, path, cfg) = state.take().ok_or("arayüz zaten başlatıldı")?;
+            Ok(Box::new(App::new(cc, rt, path, cfg)))
+        }),
     )
-    .map_err(|e| anyhow::anyhow!("Arayüz başlatılamadı: {e}"))
+}
+
+/// Yalnızca Direct3D 12; eski ekran kartlarında da açılsın diye düşük sınırlarla.
+#[cfg(windows)]
+fn direct3d_options() -> eframe::WgpuConfiguration {
+    use eframe::{egui_wgpu, wgpu};
+
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+        label: Some("muzikhub"),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    });
+    eframe::WgpuConfiguration {
+        wgpu_setup: setup.into(),
+        ..Default::default()
+    }
+}
+
+/// Çift tıklamayla açıldığında konsol kapalıdır; hata ancak pencereyle görülebilir.
+#[cfg(windows)]
+fn show_startup_error(error: &str) {
+    log::error!("Arayüz açılamadı: {error}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(APP_NAME)
+        .set_description(format!(
+            "Yönetim arayüzü açılamadı:\n{error}\n\n\
+             Ekran kartı sürücüsünü güncellemeyi deneyin. Sunucu arayüz olmadan da çalışır:\n\
+             muzikhub-server.exe --headless --music-dir C:\\Muzik"
+        ))
+        .show();
 }
 
 /// Çift tıklamayla açıldıysa (konsol yalnızca bize aitse) konsol penceresini kapatır.

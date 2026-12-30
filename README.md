@@ -59,7 +59,8 @@ cd server
 cargo build --release
 ```
 
-- **Windows:** ek bir şey gerekmez. Bluetooth desteği her zaman derlenir.
+- **Windows:** ek bir şey gerekmez. Bluetooth desteği her zaman derlenir. Arayüz OpenGL ile,
+  OpenGL 2.0 sürücüsü yoksa Direct3D 12 ile çizilir (Windows 10 ve sonrası).
 - **Linux:** ses için ALSA başlıkları gerekir: `sudo apt install libasound2-dev pkg-config`.
   Bluetooth için ayrıca `sudo apt install libdbus-1-dev` ve:
   ```bash

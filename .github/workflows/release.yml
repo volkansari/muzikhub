@@ -70,6 +70,19 @@ jobs:
         if: matrix.name == 'linux-x64' || matrix.name == 'windows-x64' || matrix.name == 'macos-arm64'
         run: $RUN cargo test --release --target ${{ matrix.target }} ${{ matrix.features && format('--features {0}', matrix.features) || '' }} -- --test-threads=1 --nocapture
 
+      # Bu makinelerde ekran kartı (dolayısıyla OpenGL 2.0) yoktur: Direct3D yedeğini sınar.
+      - name: Arayüz açılıyor mu (Windows)
+        if: matrix.name == 'windows-x64' || matrix.name == 'windows-x86'
+        shell: pwsh
+        run: ../.github/scripts/gui-smoke.ps1 -Exe target/${{ matrix.target }}/release/muzikhub-server.exe -Shot ../gui-${{ matrix.name }}.png
+
+      - uses: actions/upload-artifact@v4
+        if: always() && (matrix.name == 'windows-x64' || matrix.name == 'windows-x86')
+        with:
+          name: ekran-${{ matrix.name }}
+          path: gui-*.png
+          if-no-files-found: ignore
+
       - name: Paketle
         run: |
           NAME=muzikhub-server-${{ matrix.name }}
@@ -216,6 +229,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "{server,app}-*"
           merge-multiple: true
 
       - name: SHA256 özetleri
