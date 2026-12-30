@@ -27,11 +27,13 @@ indirir. Eski sürümler: [tüm sürümler](https://github.com/volkansari/muzikh
 
 ### Sunucu (müziği çalan bilgisayar)
 
-Masaüstü yönetim arayüzü dahildir; programı çift tıklayarak açın.
+Masaüstü yönetim arayüzü dahildir. Windows'ta kurulum programını çalıştırın; diğerlerinde (ve
+kurulumsuz Windows sürümünde) arşivi açıp programı çift tıklayın.
 
 | Platform | 64 bit | 32 bit |
 |---|---|---|
-| Windows | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x64.zip) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-arm64.zip) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x86.zip) |
+| Windows (kurulum programı) | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-setup-windows-x64.exe) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-setup-windows-arm64.exe) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-setup-windows-x86.exe) |
+| Windows (kurulumsuz zip) | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x64.zip) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-arm64.zip) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-windows-x86.zip) |
 | Linux | [x64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x64.tar.gz) · [ARM64](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-arm64.tar.gz) | [x86](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-x86.tar.gz) · [ARMv7 (Raspberry Pi)](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-linux-armv7.tar.gz) |
 | macOS | [Apple Silicon](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-arm64.tar.gz) · [Intel](https://github.com/volkansari/muzikhub/releases/latest/download/muzikhub-server-macos-x64.tar.gz) | — |
 
@@ -68,6 +70,24 @@ cargo build --release
   ```
 - Masaüstü arayüzü varsayılan olarak derlenir. Yalnızca komut satırı sürümü için:
   `cargo build --release --no-default-features`.
+
+### Windows kurulum programı ve otomatik başlatma
+
+`muzikhub-server-setup-windows-*.exe` programı kurar, Başlat menüsüne ekler ve şunları sorar
+(hepsi işaretli gelir):
+
+- **Bilgisayar açılınca otomatik başlat:** oturum açılınca sunucu simge durumunda başlar. Ses
+  aygıtı ya da Bluetooth henüz hazır değilse iki dakika boyunca yeniden denenir. Sonradan
+  *Ayarlar → Arayüz → Oturum açılınca başlat* ile değiştirilebilir.
+- **Güvenlik duvarı izni:** yalnızca *özel* ağlardan gelen bağlantılar için. Windows ağınızı
+  *Ortak* saydıysa ağ ayarlarından *Özel* yapın.
+- **Masaüstü kısayolu.**
+
+Program zaten çalışıyorsa kısayol, açık olan pencereyi öne getirir. Yeni sürümü üzerine kurmak
+ayarları korur. Kaldırmak için *Ayarlar → Uygulamalar*; ayar dosyası ve müzikler silinmez.
+
+Kurulumsuz sürümde, Linux'ta ve macOS'ta otomatik başlatma aynı ayardan ya da
+`muzikhub-server --set-autostart on` (kapatmak için `off`) ile açılır.
 
 ### Masaüstü arayüzü
 
@@ -115,6 +135,8 @@ muzikhub-server --music-dir ~/Muzik --bluetooth --no-tcp    # yalnızca Bluetoot
 | Seçenek | Varsayılan | Açıklama |
 |---|---|---|
 | `--gui` / `--headless` | — | Arayüzü zorla aç / arayüz olmadan çalış |
+| `--minimized` | — | Arayüzü simge durumunda aç (otomatik başlatma bunu kullanır) |
+| `--set-autostart on\|off` | — | Oturum açılınca otomatik başlatmayı aç / kapat ve çık |
 | `-c, --config` | — | Ayarları TOML dosyasından oku (diğer ayar seçenekleri yok sayılır) |
 | `-m, --music-dir` | `music` | Listelenecek ve çalınacak müzik klasörü |
 | `--playlist-dir` | `playlists` | Çalma listelerinin (`.m3u`) saklandığı klasör |

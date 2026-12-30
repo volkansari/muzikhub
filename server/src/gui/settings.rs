@@ -633,7 +633,7 @@ fn interface(app: &mut App, ui: &mut egui::Ui) {
         row(
             ui,
             "Simge durumunda başlat",
-            "Pencere küçültülmüş olarak açılır.",
+            "Programı kendiniz açtığınızda da pencere küçültülmüş gelir.",
             |ui| {
                 ui.checkbox(&mut d.gui.start_minimized, "Açık");
             },
@@ -641,7 +641,7 @@ fn interface(app: &mut App, ui: &mut egui::Ui) {
         row(
             ui,
             "Oturum açılınca başlat",
-            "Bilgisayar açılıp oturum açıldığında bu uygulama kendiliğinden çalışır.",
+            "Bilgisayar açılıp oturum açıldığında program kendiliğinden, simge durumunda başlar.",
             |ui| {
                 ui.checkbox(&mut d.gui.launch_at_login, "Açık");
             },

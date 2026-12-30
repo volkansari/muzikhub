@@ -3,6 +3,9 @@
 //! Sunucuyu başlatır/durdurur, bağlantı bilgilerini ve istemcileri gösterir,
 //! çalmayı denetler, günlükleri izler ve tüm ayarları düzenler.
 
+pub mod autostart;
+#[cfg(windows)]
+mod instance;
 mod settings;
 #[cfg(debug_assertions)]
 mod shots;
@@ -30,13 +33,34 @@ const RED: Color32 = Color32::from_rgb(218, 54, 51);
 const AMBER: Color32 = Color32::from_rgb(210, 153, 34);
 const ACCENT: Color32 = Color32::from_rgb(124, 77, 255);
 
-pub fn run(rt: tokio::runtime::Runtime, path: PathBuf, cfg: Config) -> anyhow::Result<()> {
+/// Otomatik açılışta ses aygıtı, Bluetooth ya da ağ hazır değilse kaç kez ve
+/// ne sıklıkta yeniden denensin.
+const LOGIN_RETRIES: u32 = 12;
+const LOGIN_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+const ADDRESS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+/// `minimized`: oturum açılınca otomatik başlatıldı; pencere simge durumunda açılır.
+pub fn run(
+    rt: tokio::runtime::Runtime,
+    path: PathBuf,
+    cfg: Config,
+    minimized: bool,
+) -> anyhow::Result<()> {
     #[cfg(windows)]
     detach_console();
 
+    // Başka bir ayar dosyasıyla açılan kopya ayrı bir sunucudur, engellenmez.
+    #[cfg(windows)]
+    if path == crate::config::default_path() && !instance::acquire() {
+        if !minimized {
+            instance::show_existing(APP_NAME);
+        }
+        return Ok(());
+    }
+
     // Uygulama ancak çizim yüzeyi hazır olunca kurulur; o ana dek başarısız olan
     // bir çizici durumu tüketmez ve sıradaki denenebilir.
-    let mut state = Some((rt, path, cfg));
+    let mut state = Some((rt, path, cfg, minimized));
     let result = run_with(eframe::Renderer::Glow, &mut state);
 
     // Ekran kartı sürücüsü kurulu olmayan Windows'ta (ayrıca uzak masaüstü ve sanal
@@ -58,7 +82,7 @@ pub fn run(rt: tokio::runtime::Runtime, path: PathBuf, cfg: Config) -> anyhow::R
     result.map_err(|e| anyhow::anyhow!("Arayüz başlatılamadı: {e}"))
 }
 
-type StartState = (tokio::runtime::Runtime, PathBuf, Config);
+type StartState = (tokio::runtime::Runtime, PathBuf, Config, bool);
 
 fn run_with(renderer: eframe::Renderer, state: &mut Option<StartState>) -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -77,8 +101,8 @@ fn run_with(renderer: eframe::Renderer, state: &mut Option<StartState>) -> efram
         APP_NAME,
         options,
         Box::new(move |cc| {
-            let (rt, path, cfg) = state.take().ok_or("arayüz zaten başlatıldı")?;
-            Ok(Box::new(App::new(cc, rt, path, cfg)))
+            let (rt, path, cfg, minimized) = state.take().ok_or("arayüz zaten başlatıldı")?;
+            Ok(Box::new(App::new(cc, rt, path, cfg, minimized)))
         }),
     )
 }
@@ -234,6 +258,11 @@ pub struct App {
     exit_dialog: bool,
     allow_close: bool,
     first_frame: bool,
+    /// Oturum açılışında başlatıldı (`--minimized`).
+    minimized: bool,
+    /// Otomatik açılışta kalan deneme sayısı ve sıradaki denemenin zamanı.
+    login_retry: Option<(u32, Instant)>,
+    addresses_at: Instant,
     applied_theme: Option<Theme>,
     applied_scale: Option<f32>,
     seek: Option<f64>,
@@ -247,6 +276,7 @@ impl App {
         rt: tokio::runtime::Runtime,
         config_path: PathBuf,
         cfg: Config,
+        minimized: bool,
     ) -> Self {
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -277,6 +307,9 @@ impl App {
             exit_dialog: false,
             allow_close: false,
             first_frame: true,
+            minimized,
+            login_retry: minimized.then(|| (LOGIN_RETRIES, Instant::now() + LOGIN_RETRY_INTERVAL)),
+            addresses_at: Instant::now(),
             applied_theme: None,
             applied_scale: None,
             seek: None,
@@ -334,6 +367,39 @@ impl App {
         self.start_server();
     }
 
+    /// Bilgisayar yeni açılırken ses aygıtı, Bluetooth ya da ağ sunucudan sonra hazır
+    /// olabilir; bağlı istemci yokken birkaç kez yeniden denenir.
+    fn retry_after_login(&mut self) {
+        let Some((left, at)) = self.login_retry else {
+            return;
+        };
+        let (failed, busy) = match &self.server {
+            Some(s) => (
+                s.audio_error.is_some() || matches!(s.bt_state, BtState::Failed(_)),
+                !s.ctx.client_list().is_empty(),
+            ),
+            None => (self.start_error.is_some(), false),
+        };
+        if !failed || left == 0 {
+            self.login_retry = None;
+        } else if !busy && Instant::now() >= at {
+            log::info!("Açılışta hazır olmayan aygıtlar için sunucu yeniden başlatılıyor");
+            self.restart_server();
+            self.login_retry = Some((left - 1, Instant::now() + LOGIN_RETRY_INTERVAL));
+        }
+    }
+
+    /// Ağa sonradan bağlanınca (ör. açılışta WiFi) gösterilen adresler güncellenir.
+    fn refresh_addresses(&mut self) {
+        if self.addresses_at.elapsed() < ADDRESS_REFRESH_INTERVAL {
+            return;
+        }
+        self.addresses_at = Instant::now();
+        if let Some(s) = &self.server {
+            self.addresses = listen_addresses(s);
+        }
+    }
+
     fn needs_restart(&self) -> bool {
         matches!(&self.running_cfg, Some(c) if !same_server_settings(c, &self.saved))
     }
@@ -350,30 +416,34 @@ impl App {
 
     /// Taslağı kaydeder; başarılıysa `true`.
     fn save(&mut self) -> bool {
-        let cfg = self.draft.clone().normalized();
+        let mut cfg = self.draft.clone().normalized();
         let errs = cfg.validate();
         if !errs.is_empty() {
             self.notify(format!("Kaydedilmedi:\n{}", errs.join("\n")), true);
             return false;
         }
+        let mut autostart_error = None;
+        if cfg.gui.launch_at_login != self.saved.gui.launch_at_login {
+            if let Err(e) = autostart::set(cfg.gui.launch_at_login) {
+                cfg.gui.launch_at_login = self.saved.gui.launch_at_login;
+                autostart_error = Some(format!(
+                    "Oturum açılışında başlatma ayarlanamadı: {e:#}\nDiğer ayarlar kaydedildi."
+                ));
+            }
+        }
         if let Err(e) = cfg.save(&self.config_path) {
             self.notify(format!("Ayarlar kaydedilemedi: {e:#}"), true);
             return false;
-        }
-        if cfg.gui.launch_at_login != self.saved.gui.launch_at_login {
-            if let Err(e) = set_launch_at_login(cfg.gui.launch_at_login) {
-                self.notify(
-                    format!("Oturum açılışında başlatma ayarlanamadı: {e:#}"),
-                    true,
-                );
-            }
         }
         logbuf::set_level(cfg.log_filter());
         self.saved = cfg.clone();
         self.draft = cfg;
         self.sync_ext_text();
         log::info!("Ayarlar kaydedildi: {}", self.config_path.display());
-        self.notify("Ayarlar kaydedildi", false);
+        match autostart_error {
+            Some(e) => self.notify(e, true),
+            None => self.notify("Ayarlar kaydedildi", false),
+        }
         true
     }
 
@@ -464,11 +534,18 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Pencere simge durumundayken de çağrılır (`ui` çağrılmaz).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.retry_after_login();
+        self.refresh_addresses();
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.first_frame {
             self.first_frame = false;
-            if self.saved.gui.start_minimized {
+            if self.minimized || self.saved.gui.start_minimized {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
         }
@@ -1316,23 +1393,6 @@ fn listen_addresses(s: &Server) -> Vec<String> {
         out.push(format!("127.0.0.1:{port}"));
     }
     out
-}
-
-fn set_launch_at_login(enable: bool) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let launcher = auto_launch::AutoLaunchBuilder::new()
-        .set_app_name("MuzikHub Sunucu")
-        .set_app_path(&exe.to_string_lossy())
-        .set_args(&["--gui"])
-        .build()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let enabled = launcher.is_enabled().map_err(|e| anyhow::anyhow!("{e}"))?;
-    if enable && !enabled {
-        launcher.enable().map_err(|e| anyhow::anyhow!("{e}"))?;
-    } else if !enable && enabled {
-        launcher.disable().map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
-    Ok(())
 }
 
 /// Klasörü işletim sisteminin dosya yöneticisinde açar.

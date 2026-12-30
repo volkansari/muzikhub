@@ -39,6 +39,16 @@ struct Args {
     #[arg(long, conflicts_with = "headless")]
     gui: bool,
 
+    /// Arayüzü simge durumunda aç (oturum açılınca otomatik başlatmada kullanılır)
+    #[cfg(feature = "gui")]
+    #[arg(long, conflicts_with = "headless")]
+    minimized: bool,
+
+    /// Oturum açılınca otomatik başlatmayı aç ya da kapat ve çık
+    #[cfg(feature = "gui")]
+    #[arg(long, value_name = "on|off", value_parser = ["on", "off"], conflicts_with = "config")]
+    set_autostart: Option<String>,
+
     /// Arayüz olmadan, yalnızca komut satırında çalış
     #[arg(long)]
     headless: bool,
@@ -141,6 +151,10 @@ fn want_gui(args: &Args) -> bool {
     if args.gui {
         return true;
     }
+    #[cfg(feature = "gui")]
+    if args.minimized {
+        return true;
+    }
     let no_args = std::env::args_os().len() <= 1;
     no_args && display_available()
 }
@@ -162,6 +176,11 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    #[cfg(feature = "gui")]
+    if let Some(v) = &args.set_autostart {
+        return gui::autostart::configure(v == "on");
+    }
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -175,7 +194,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(e) = &load_error {
                 log::error!("Ayar dosyası okunamadı, varsayılanlar kullanılıyor: {e}");
             }
-            return gui::run(rt, path, cfg);
+            return gui::run(rt, path, cfg, args.minimized);
         }
     }
 
